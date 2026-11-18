@@ -598,6 +598,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 		_register_requested_device_extension(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME, false);
 	}
 	_register_requested_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, false);
+#ifdef NGX_ENABLED
+	// Asked for by NGX (DLSS) for its features; optional, NGX reports itself unavailable without them.
+	_register_requested_device_extension("VK_NVX_binary_import", false);
+	_register_requested_device_extension("VK_NVX_image_view_handle", false);
+	_register_requested_device_extension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, false);
+#endif
 
 	// We don't actually use this extension, but some runtime components on some platforms
 	// can and will fill the validation layers with useless info otherwise if not enabled.

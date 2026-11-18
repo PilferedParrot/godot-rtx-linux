@@ -200,6 +200,7 @@ opts.Add(BoolVariable("d3d12", "Enable the Direct3D 12 rendering driver on suppo
 opts.Add(BoolVariable("metal", "Enable the Metal rendering driver on supported platforms (Apple arm64 only)", False))
 opts.Add(BoolVariable("use_volk", "Use the volk library to load the Vulkan loader dynamically", True))
 opts.Add(BoolVariable("use_streamline", "Enable Streamline support", True))
+opts.Add("dlss_ngx_sdk", "Path to an NVIDIA DLSS (NGX) SDK fetched by the builder, to enable DLSS through NGX on Linux", "")
 opts.Add(BoolVariable("use_aftermath", "Enable NVIDIA Nsight Aftermath GPU crash dump support", False))
 opts.Add(BoolVariable("accesskit", "Use AccessKit C SDK", True))
 opts.Add(("accesskit_sdk_path", "Path to the AccessKit C SDK", ""))
@@ -602,6 +603,21 @@ if env["use_streamline"]:
         env.AppendUnique(CPPDEFINES=["STREAMLINE_ENABLED"])
     else:
         env["use_streamline"] = False
+
+# DLSS through NGX directly, where Streamline is unavailable. The SDK is not part of this tree: it is
+# fetched by the builder under NVIDIA's licence, and only its headers and libnvsdk_ngx.a are used here.
+if env["dlss_ngx_sdk"] != "":
+    if env["platform"] != "linuxbsd":
+        print_error("dlss_ngx_sdk is only supported on linuxbsd (Windows uses Streamline).")
+        Exit(255)
+    ngx_sdk = os.path.abspath(os.path.expanduser(env["dlss_ngx_sdk"]))
+    ngx_lib = os.path.join(ngx_sdk, "lib", "Linux_x86_64", "libnvsdk_ngx.a")
+    if not os.path.isfile(os.path.join(ngx_sdk, "include", "nvsdk_ngx_vk.h")) or not os.path.isfile(ngx_lib):
+        print_error("dlss_ngx_sdk=%s does not hold include/nvsdk_ngx_vk.h and lib/Linux_x86_64/libnvsdk_ngx.a." % ngx_sdk)
+        Exit(255)
+    env.AppendUnique(CPPDEFINES=["NGX_ENABLED"])
+    env.Prepend(CPPPATH=[os.path.join(ngx_sdk, "include")])
+    env.Append(LIBS=[File(ngx_lib)])
 
 if env["use_aftermath"]:
     if env["platform"] == "windows":

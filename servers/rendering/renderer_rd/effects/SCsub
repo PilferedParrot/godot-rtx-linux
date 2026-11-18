@@ -59,6 +59,13 @@ env.CommandNoCache("smaa_search_tex.gen.h", "#thirdparty/smaa/SearchTex.png", en
 # if symbols should be exported, which is not required for Godot.
 env_effects.Append(CPPDEFINES=["FFX_GCC"])
 
+# dlss_ngx.cpp hands NGX the Vulkan loader's vkGetInstanceProcAddr and vkGetDeviceProcAddr. With volk those
+# names are function-pointer variables, so the file must see volk's declarations: compiled against plain
+# Vulkan prototypes it takes the symbol's address, the linker binds it to volk's variable, and NGX calls data.
+if env.get("dlss_ngx_sdk", "") != "" and env["use_volk"]:
+    env_effects.AppendUnique(CPPDEFINES=["USE_VOLK"])
+    env_effects.Prepend(CPPPATH=["#thirdparty/volk", "#thirdparty/vulkan", "#thirdparty/vulkan/include"])
+
 env_thirdparty = env_effects.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
