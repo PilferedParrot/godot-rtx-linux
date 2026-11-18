@@ -56,6 +56,29 @@ rt_front_facing = rt_front_face;
 rt_screen_uv = vec2(gl_LaunchIDEXT.xy) / vec2(gl_LaunchSizeEXT.xy);
 rt_frag_coord = vec4(gl_LaunchIDEXT.xy, 0.0, 1.0);
 
+// A merged MultiMesh BLAS holds every instance in the MultiMesh's own space, so gl_ObjectToWorldEXT
+// is the node transform alone. The rasterizer's MODEL_MATRIX is node * instance and its VERTEX is in
+// the instance's space: restore both from the instance's 3x4 transform, at float 0 of its record.
+if (rt_geom.instance_data_primitive_divisor != 0u && rt_geom.instance_data_address != 0ul) {
+	uint rt_mm_instance = uint(gl_PrimitiveID) / rt_geom.instance_data_primitive_divisor;
+	uint rt_mm_stride = rt_geom.instance_data_layout & 0xffu;
+	if (rt_mm_stride >= 12u) {
+		FloatBuffer rt_mm = FloatBuffer(rt_geom.instance_data_address + uint64_t(rt_mm_instance * rt_mm_stride) * 4ul);
+		mat4 rt_mm_xform = transpose(mat4(
+				vec4(rt_mm.v[0], rt_mm.v[1], rt_mm.v[2], rt_mm.v[3]),
+				vec4(rt_mm.v[4], rt_mm.v[5], rt_mm.v[6], rt_mm.v[7]),
+				vec4(rt_mm.v[8], rt_mm.v[9], rt_mm.v[10], rt_mm.v[11]),
+				vec4(0.0, 0.0, 0.0, 1.0)));
+		mat4 rt_mm_inv = inverse(rt_mm_xform);
+		read_model_matrix = read_model_matrix * rt_mm_xform;
+		model_normal_matrix = mat3(read_model_matrix);
+		vertex = (rt_mm_inv * vec4(vertex, 1.0)).xyz;
+		normal = transpose(mat3(rt_mm_xform)) * normal;
+		tangent = mat3(rt_mm_inv) * tangent;
+		binormal = mat3(rt_mm_inv) * binormal;
+	}
+}
+
 mat4 rt_default_modelview_matrix = rt_view_matrix * read_model_matrix;
 rt_modelview_matrix = rt_default_modelview_matrix;
 rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
