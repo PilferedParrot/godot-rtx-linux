@@ -601,6 +601,14 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
 	actions.function_renames["fwidth"] = "rt_fwidth";
+	actions.function_renames["fwidthCoarse"] = "rt_fwidth";
+	actions.function_renames["fwidthFine"] = "rt_fwidth";
+	actions.function_renames["dFdx"] = "rt_dFdx";
+	actions.function_renames["dFdxCoarse"] = "rt_dFdx";
+	actions.function_renames["dFdxFine"] = "rt_dFdx";
+	actions.function_renames["dFdy"] = "rt_dFdy";
+	actions.function_renames["dFdyCoarse"] = "rt_dFdy";
+	actions.function_renames["dFdyFine"] = "rt_dFdy";
 	int blend_modei = RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	actions.render_mode_values["blend_add"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_ADD);
 	actions.render_mode_values["blend_mix"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX);
@@ -1800,6 +1808,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 		actions.renames["FRAGCOORD"] = "rt_frag_coord";
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
+		// Hit shaders are never the shadow-map pass; shadow rays go through any-hit.
+		actions.renames["IN_SHADOW_PASS"] = "false";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_DIFFUSE"] = "rt_ray_is_diffuse(payload.packed_bounces_flags)";

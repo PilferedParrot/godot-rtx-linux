@@ -120,6 +120,39 @@ vec4 rt_fwidth(vec4 value) {
 	return vec4(RT_FWIDTH_EPSILON);
 }
 
+// dFdx/dFdy: zero, so a textureGrad() built from them samples the finest mip.
+float rt_dFdx(float value) {
+	return float(0.0);
+}
+
+float rt_dFdy(float value) {
+	return float(0.0);
+}
+
+vec2 rt_dFdx(vec2 value) {
+	return vec2(0.0);
+}
+
+vec2 rt_dFdy(vec2 value) {
+	return vec2(0.0);
+}
+
+vec3 rt_dFdx(vec3 value) {
+	return vec3(0.0);
+}
+
+vec3 rt_dFdy(vec3 value) {
+	return vec3(0.0);
+}
+
+vec4 rt_dFdx(vec4 value) {
+	return vec4(0.0);
+}
+
+vec4 rt_dFdy(vec4 value) {
+	return vec4(0.0);
+}
+
 /* RT_CUSTOM_TEXTURE_DEFINES */
 /* RT_CUSTOM_FRAGMENT_GLOBALS */
 
