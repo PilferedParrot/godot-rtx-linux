@@ -11,11 +11,37 @@
 //   vec3  rt_bitangent      -- world-space bitangent
 //   bool  rt_front_face     -- FRONT_FACING equivalent
 //
+// Optional (closest hit, primary rays; see rt_dFdx in raytracing_custom_globals_inc.glsl): with
+// RT_HIT_DIFFERENTIALS defined, int rt_first_pass (0 to take derivatives, 2 not to) and the neighbour offsets
+// vec3 rt_dpdx, rt_dpdy (world) and vec2 rt_duvdx, rt_duvdy, rt_duv2dx, rt_duv2dy.
+//
 // Required bindings/types:
 //   rt_entry_material(), CustomMaterialUniforms, scene_data_block
 
 rt_mat = rt_entry_material(rt_geometry_idx);
 material = CustomMaterialUniforms(rt_mat.uniform_address);
+
+#ifndef RT_HIT_DIFFERENTIALS
+const int rt_first_pass = 2;
+const vec3 rt_dpdx = vec3(0.0);
+const vec3 rt_dpdy = vec3(0.0);
+const vec2 rt_duvdx = vec2(0.0);
+const vec2 rt_duvdy = vec2(0.0);
+const vec2 rt_duv2dx = vec2(0.0);
+const vec2 rt_duv2dy = vec2(0.0);
+#endif
+
+// Passes 0 and 1 run the material at the neighbour pixels' points for dFdx/dFdy; pass 2 is the hit.
+for (int rt_pass = rt_first_pass; rt_pass <= 2; rt_pass++) {
+rt_deriv_pass = rt_pass;
+rt_deriv_slot = 0;
+if (rt_pass != rt_first_pass) {
+	rt_reset_fragment_outputs();
+}
+vec3 rt_pass_hit_pos = rt_hit_pos + (rt_pass == 0 ? rt_dpdx : (rt_pass == 1 ? rt_dpdy : vec3(0.0)));
+vec2 rt_pass_uv = rt_uv + (rt_pass == 0 ? rt_duvdx : (rt_pass == 1 ? rt_duvdy : vec2(0.0)));
+vec2 rt_pass_uv2 = rt_uv2 + (rt_pass == 0 ? rt_duv2dx : (rt_pass == 1 ? rt_duv2dy : vec2(0.0)));
+vec2 rt_pass_pixel = vec2(gl_LaunchIDEXT.xy) + (rt_pass == 0 ? vec2(1.0, 0.0) : (rt_pass == 1 ? vec2(0.0, 1.0) : vec2(0.0)));
 
 // Matrices.
 mat4 rt_view_matrix = transpose(mat4(scene_data_block.data.view_matrix[0],
@@ -43,18 +69,18 @@ global_time = scene_data_block.data.time;
 
 mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
 
-vertex = (rt_world_to_object * vec4(rt_hit_pos, 1.0)).xyz;
+vertex = (rt_world_to_object * vec4(rt_pass_hit_pos, 1.0)).xyz;
 normal = mat3(rt_world_to_object) * rt_normal;
 tangent = mat3(rt_world_to_object) * rt_tangent;
 binormal = mat3(rt_world_to_object) * rt_bitangent;
-uv_interp = rt_uv;
-uv2_interp = rt_uv2;
+uv_interp = rt_pass_uv;
+uv2_interp = rt_pass_uv2;
 color_interp = rt_color * fetch_instance_color(rt_geom, uint(gl_PrimitiveID));
 // VIEW is view-space in the rasterizer; rotate the incoming ray to match.
 view = -normalize(mat3(rt_view_matrix) * gl_WorldRayDirectionEXT);
 rt_front_facing = rt_front_face;
-rt_screen_uv = vec2(gl_LaunchIDEXT.xy) / vec2(gl_LaunchSizeEXT.xy);
-rt_frag_coord = vec4(gl_LaunchIDEXT.xy, 0.0, 1.0);
+rt_screen_uv = rt_pass_pixel / vec2(gl_LaunchSizeEXT.xy);
+rt_frag_coord = vec4(rt_pass_pixel, 0.0, 1.0);
 
 // A merged MultiMesh BLAS holds every instance in the MultiMesh's own space, so gl_ObjectToWorldEXT
 // is the node transform alone. The rasterizer's MODEL_MATRIX is node * instance and its VERTEX is in
@@ -118,3 +144,4 @@ light_vertex = vertex;
 
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();
+} // derivative passes

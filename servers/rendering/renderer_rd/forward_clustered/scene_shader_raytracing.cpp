@@ -1322,6 +1322,14 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		}
 		// compute_hit_data() is compiled before the texture defines placeholder.
 		const String hit_group_defines = String(RT_CUSTOM_HIT_GROUP_DEFINE) + (entry.uses_uv2 ? "#define RT_USES_UV2\n" : "");
+		// Fragment code (or a function it calls) that takes dFdx/dFdy/fwidth: primary hits run it at the
+		// neighbour pixels too, so the derivatives are real (raytracing_custom_globals_inc.glsl).
+		{
+			const String fragment_all = entry.fragment_globals + entry.fragment_code;
+			if (fragment_all.contains("rt_dFdx") || fragment_all.contains("rt_dFdy") || fragment_all.contains("rt_fwidth")) {
+				tex_defines += "#define RT_USES_DERIVATIVES\n";
+			}
+		}
 
 		String vertex_function;
 		String vertex_call;

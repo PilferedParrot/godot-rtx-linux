@@ -170,6 +170,74 @@ vec2 fetch_uv2(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
 }
 
 // ============================================================================
+// PRIMARY RAY DIFFERENTIALS (for screen-space derivatives in hit shaders)
+// ============================================================================
+// World direction of the primary ray through a pixel position, as the raygen shader builds it.
+vec3 rt_primary_ray_direction(vec2 p_pixel) {
+	vec2 d = p_pixel / vec2(gl_LaunchSizeEXT.xy) * 2.0 - 1.0;
+	vec4 target = scene_data_block.data.inv_projection_matrix * vec4(d.x, d.y, 1.0, 1.0);
+	mat3 inv_view_basis = transpose(mat3(scene_data_block.data.inv_view_matrix[0].xyz,
+			scene_data_block.data.inv_view_matrix[1].xyz,
+			scene_data_block.data.inv_view_matrix[2].xyz));
+	return inv_view_basis * normalize(target.xyz);
+}
+
+// Where the rays of the next pixel to the right (x) and below (y) meet this triangle's plane, as offsets from
+// the hit, and the barycentric steps to those points. False when it cannot be had (orthogonal camera, no
+// positions, a degenerate or grazing triangle, or positions that do not reproduce the hit).
+bool rt_primary_hit_differentials(in GeometryData geom, vec2 p_attribs, vec3 p_hit_pos,
+		out vec3 r_dpdx, out vec3 r_dpdy, out vec3 r_dbx, out vec3 r_dby) {
+	r_dpdx = vec3(0.0);
+	r_dpdy = vec3(0.0);
+	r_dbx = vec3(0.0);
+	r_dby = vec3(0.0);
+	if (geom.vertex_address == 0ul || (geom.flags & FLAG_PROCEDURAL) != 0u || scene_data_block.data.projection_matrix[3][3] != 0.0) {
+		return false;
+	}
+	uint i0, i1, i2;
+	get_triangle_indices(geom, i0, i1, i2);
+	vec3 p0 = gl_ObjectToWorldEXT * vec4(fetch_position_vertex(geom, i0), 1.0);
+	vec3 p1 = gl_ObjectToWorldEXT * vec4(fetch_position_vertex(geom, i1), 1.0);
+	vec3 p2 = gl_ObjectToWorldEXT * vec4(fetch_position_vertex(geom, i2), 1.0);
+	vec3 e1 = p1 - p0;
+	vec3 e2 = p2 - p0;
+	vec3 n = cross(e1, e2);
+	float n2 = dot(n, n);
+	if (n2 < 1e-16) {
+		return false;
+	}
+	// Guard: these positions must be the ones the ray hit (else the geometry's buffer is not the BLAS's).
+	vec3 bary = vec3(1.0 - p_attribs.x - p_attribs.y, p_attribs.x, p_attribs.y);
+	vec3 rebuilt = bary.x * p0 + bary.y * p1 + bary.z * p2;
+	float edge = sqrt(max(dot(e1, e1), dot(e2, e2)));
+	if (distance(rebuilt, p_hit_pos) > 0.01 * edge + 0.01) {
+		return false;
+	}
+	vec2 center = vec2(gl_LaunchIDEXT.xy) + 0.5;
+	vec3 dir_center = rt_primary_ray_direction(center);
+	vec3 dir_x = gl_WorldRayDirectionEXT + (rt_primary_ray_direction(center + vec2(1.0, 0.0)) - dir_center);
+	vec3 dir_y = gl_WorldRayDirectionEXT + (rt_primary_ray_direction(center + vec2(0.0, 1.0)) - dir_center);
+	float plane = dot(p_hit_pos - gl_WorldRayOriginEXT, n);
+	float nx = dot(dir_x, n);
+	float ny = dot(dir_y, n);
+	// Grazing: the neighbour ray runs (almost) along the plane; no finite footprint.
+	float limit = 1e-4 * sqrt(n2);
+	if (abs(nx) < limit || abs(ny) < limit || plane / nx <= 0.0 || plane / ny <= 0.0) {
+		return false;
+	}
+	r_dpdx = gl_WorldRayOriginEXT + dir_x * (plane / nx) - p_hit_pos;
+	r_dpdy = gl_WorldRayOriginEXT + dir_y * (plane / ny) - p_hit_pos;
+	// Barycentric steps: v = b1 e1 + b2 e2 in the plane.
+	float bx1 = dot(cross(r_dpdx, e2), n) / n2;
+	float bx2 = dot(cross(e1, r_dpdx), n) / n2;
+	float by1 = dot(cross(r_dpdy, e2), n) / n2;
+	float by2 = dot(cross(e1, r_dpdy), n) / n2;
+	r_dbx = vec3(-bx1 - bx2, bx1, bx2);
+	r_dby = vec3(-by1 - by2, by1, by2);
+	return true;
+}
+
+// ============================================================================
 // VERTEX COLOR FETCHING (RGBA8 packed in uint32)
 // ============================================================================
 vec4 fetch_color(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
