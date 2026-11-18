@@ -101,56 +101,152 @@ vec4 fog = vec4(0.0);
 // SCENE_DEPTH; far (0.0) except for primary transparent hits.
 float rt_scene_depth = 0.0;
 
-// No derivatives in hit shaders; non-zero keeps 1.0 / fwidth() finite.
+// Screen-space derivatives. On a primary hit of a material whose fragment code takes them, the closest-hit
+// shader runs the vertex and fragment code three times (raytracing_custom_fragment_inc.glsl): at the point
+// where the next pixel to the right's ray meets this triangle's plane (pass 0), the same below (pass 1), and
+// at the hit itself (pass 2). Each dFdx/dFdy/fwidth call records its argument in passes 0 and 1, in call
+// order, and returns the difference in pass 2: exact for anything linear across the pixel, as the raster's
+// 2x2 quad differences are. Elsewhere (bounces, any-hit, no footprint) they are zero, and fwidth a small
+// epsilon so 1.0 / fwidth() stays finite.
 const float RT_FWIDTH_EPSILON = 1e-6;
+#define RT_DERIV_SLOTS 24
+int rt_deriv_pass = 2;
+int rt_deriv_slot = 0;
+int rt_deriv_count_x = 0;
+int rt_deriv_count_y = 0;
+vec4 rt_deriv_x[RT_DERIV_SLOTS];
+vec4 rt_deriv_y[RT_DERIV_SLOTS];
 
-float rt_fwidth(float value) {
-	return RT_FWIDTH_EPSILON;
+// Records or differences one call's argument; true with r_dx, r_dy when the derivative is known.
+bool rt_derivative(vec4 p_value, out vec4 r_dx, out vec4 r_dy) {
+	int k = rt_deriv_slot;
+	rt_deriv_slot++;
+	r_dx = vec4(0.0);
+	r_dy = vec4(0.0);
+	if (k >= RT_DERIV_SLOTS) {
+		return false;
+	}
+	if (rt_deriv_pass == 0) {
+		rt_deriv_x[k] = p_value;
+		rt_deriv_count_x = k + 1;
+		return false;
+	}
+	if (rt_deriv_pass == 1) {
+		rt_deriv_y[k] = p_value;
+		rt_deriv_count_y = k + 1;
+		return false;
+	}
+	if (k >= rt_deriv_count_x || k >= rt_deriv_count_y) {
+		return false; // A neighbour pass returned (discard) before reaching this call.
+	}
+	r_dx = rt_deriv_x[k] - p_value;
+	r_dy = rt_deriv_y[k] - p_value;
+	return true;
 }
 
-vec2 rt_fwidth(vec2 value) {
-	return vec2(RT_FWIDTH_EPSILON);
-}
-
-vec3 rt_fwidth(vec3 value) {
-	return vec3(RT_FWIDTH_EPSILON);
-}
-
-vec4 rt_fwidth(vec4 value) {
-	return vec4(RT_FWIDTH_EPSILON);
-}
-
-// dFdx/dFdy: zero, so a textureGrad() built from them samples the finest mip.
 float rt_dFdx(float value) {
-	return float(0.0);
-}
-
-float rt_dFdy(float value) {
-	return float(0.0);
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0, 0.0, 0.0), dx, dy);
+	return dx.x;
 }
 
 vec2 rt_dFdx(vec2 value) {
-	return vec2(0.0);
-}
-
-vec2 rt_dFdy(vec2 value) {
-	return vec2(0.0);
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0, 0.0), dx, dy);
+	return dx.xy;
 }
 
 vec3 rt_dFdx(vec3 value) {
-	return vec3(0.0);
-}
-
-vec3 rt_dFdy(vec3 value) {
-	return vec3(0.0);
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0), dx, dy);
+	return dx.xyz;
 }
 
 vec4 rt_dFdx(vec4 value) {
-	return vec4(0.0);
+	vec4 dx, dy;
+	rt_derivative(value, dx, dy);
+	return dx;
+}
+
+float rt_dFdy(float value) {
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0, 0.0, 0.0), dx, dy);
+	return dy.x;
+}
+
+vec2 rt_dFdy(vec2 value) {
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0, 0.0), dx, dy);
+	return dy.xy;
+}
+
+vec3 rt_dFdy(vec3 value) {
+	vec4 dx, dy;
+	rt_derivative(vec4(value, 0.0), dx, dy);
+	return dy.xyz;
 }
 
 vec4 rt_dFdy(vec4 value) {
-	return vec4(0.0);
+	vec4 dx, dy;
+	rt_derivative(value, dx, dy);
+	return dy;
+}
+
+float rt_fwidth(float value) {
+	vec4 dx, dy;
+	return rt_derivative(vec4(value, 0.0, 0.0, 0.0), dx, dy) ? abs(dx.x) + abs(dy.x) : RT_FWIDTH_EPSILON;
+}
+
+vec2 rt_fwidth(vec2 value) {
+	vec4 dx, dy;
+	return rt_derivative(vec4(value, 0.0, 0.0), dx, dy) ? abs(dx.xy) + abs(dy.xy) : vec2(RT_FWIDTH_EPSILON);
+}
+
+vec3 rt_fwidth(vec3 value) {
+	vec4 dx, dy;
+	return rt_derivative(vec4(value, 0.0), dx, dy) ? abs(dx.xyz) + abs(dy.xyz) : vec3(RT_FWIDTH_EPSILON);
+}
+
+vec4 rt_fwidth(vec4 value) {
+	vec4 dx, dy;
+	return rt_derivative(value, dx, dy) ? abs(dx) + abs(dy) : vec4(RT_FWIDTH_EPSILON);
+}
+
+// The fragment outputs back at their declared values, between derivative passes.
+void rt_reset_fragment_outputs() {
+	roughness = 0.5;
+	position = vec4(0.0);
+	rt_point_size = 1.0;
+	albedo = vec3(1.0);
+	alpha = 1.0;
+	metallic = 0.0;
+	specular = 0.5;
+	emission = vec3(0.0);
+	emission_indirect = 1.0;
+	normal_map = vec3(0.5, 0.5, 1.0);
+	normal_map_depth = 1.0;
+	ao = 1.0;
+	ao_light_affect = 0.0;
+	backlight = vec3(0.0);
+	sss_strength = 0.0;
+	rim = 0.0;
+	rim_tint = 0.0;
+	clearcoat = 0.0;
+	clearcoat_roughness = 0.0;
+	anisotropy = 0.0;
+	anisotropy_flow = vec2(1.0, 0.0);
+	alpha_scissor_threshold = -1.0;
+	alpha_hash_scale = 1.0;
+	light_vertex = vec3(0.0);
+	rt_point_coord = vec2(0.0);
+	rt_depth = 0.0;
+	premul_alpha = 1.0;
+	custom_radiance = vec4(0.0);
+	custom_irradiance = vec4(0.0);
+	transmittance_color = vec4(0.0);
+	transmittance_depth = 0.0;
+	transmittance_boost = 0.0;
+	fog = vec4(0.0);
 }
 
 /* RT_CUSTOM_TEXTURE_DEFINES */

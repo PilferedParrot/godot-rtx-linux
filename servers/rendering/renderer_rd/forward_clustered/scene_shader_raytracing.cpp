@@ -1280,6 +1280,14 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		if (entry.uses_instance_custom) {
 			tex_defines += "#define RT_USES_INSTANCE_CUSTOM\n";
 		}
+		// Fragment code (or a function it calls) that takes dFdx/dFdy/fwidth: primary hits run it at the
+		// neighbour pixels too, so the derivatives are real (raytracing_custom_globals_inc.glsl).
+		{
+			const String fragment_all = entry.fragment_globals + entry.fragment_code;
+			if (fragment_all.contains("rt_dFdx") || fragment_all.contains("rt_dFdy") || fragment_all.contains("rt_fwidth")) {
+				tex_defines += "#define RT_USES_DERIVATIVES\n";
+			}
+		}
 
 		String vertex_function;
 		String vertex_call;
