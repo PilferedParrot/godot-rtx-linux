@@ -6,9 +6,10 @@ Upstream, DLSS goes through Streamline, which is Windows-only; here it goes thro
 
 Status, November 2026:
 
-- Path tracing works on Linux (tested on an RTX 3060 Ti and an RTX 5070 Ti, driver 580.178.04).
+- Path tracing works on Linux (tested on an RTX 3060 Ti and an RTX 5070 Ti, drivers 580.178.04 and 595.99.02).
 - DLSS Ray Reconstruction works on the RTX 3060 Ti. **On the RTX 5070 Ti its output is black**, also in a small
-  standalone program outside the engine, while DLSS Super Resolution works there (see "Not solved").
+  standalone program outside the engine, while DLSS Super Resolution works there. The cause is inside NVIDIA's
+  ray reconstruction library (see "Not solved").
 
 ## Build from a fresh Linux machine
 
@@ -126,9 +127,14 @@ see below for RTX 50). With `--verbose`, NGX writes its own logs to `~/.cache/go
 
 ## Not solved
 
-- **Ray Reconstruction on RTX 50 under Linux.** With driver 580.178.04 and DLSS SDK 310.9.16 the output is black on
-  an RTX 5070 Ti (every NGX call succeeds; Super Resolution works; the RTX 3060 Ti is right). It reproduces in a
-  standalone Vulkan program, so it is not this engine code. A newer driver is the first thing to try.
+- **Ray Reconstruction on RTX 50 under Linux.** With DLSS SDK 310.9.16 (drivers 580.178.04 and 595.99.02) the
+  output is black on an RTX 5070 Ti; every NGX call succeeds, Super Resolution works, the RTX 3060 Ti is right. It
+  reproduces in standalone programs through both NGX's Vulkan and its CUDA API, so it is not this engine code.
+  Tracing the library's CUDA kernel launches shows two faults on sm_120. With the default model (preset F),
+  `rr2_enc1_kernel` is launched with 64 threads a block, but its sm_120 binary allows 32, so the driver refuses the
+  launch every frame (`CUDA_ERROR_INVALID_VALUE`), silently under Vulkan. With presets D and E, whose kernels have
+  no sm_120 binary and are compiled from compute_89 PTX at run time, the first network stage produces NaNs.
+  Waiting on a fixed library from NVIDIA.
 - **Per-frame GPU cost with many instances.** A scene with about 20,000 TLAS instances of foliage costs about 10 ms of
   GPU time a frame on an RTX 5070 Ti that does not shrink with fewer traced pixels; without the foliage the same scene
   traces in under 5 ms at 1080p. Merging (0008, 0010) cuts the TLAS tenfold and the CPU work, but the merged geometry
