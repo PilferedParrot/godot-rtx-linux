@@ -4185,6 +4185,11 @@ private:
 	const bool collect_render_info = false;
 	const bool preserve_front_facing = false; // Matches the rasterizer, see rt_triangle_facing().
 	uint32_t tlas_instance_count = 0;
+	// Diagnostic (GODOT_RT_TLAS_STATS=1): what the TLAS was made of this frame, and why MultiMeshes were not merged.
+	uint32_t diag_mm_merged = 0;
+	uint32_t diag_mm_expanded_surfaces = 0;
+	uint32_t diag_mm_expanded_instances = 0;
+	uint32_t diag_mm_why[6] = {}; // no GPU buffer, stride, compressed, over the cap, no vertices, merge build refused
 	uint32_t tlas_primitive_count = 0;
 	uint32_t rt_blas_builds = 0;
 	uint32_t rt_blas_refits = 0;
@@ -4367,8 +4372,26 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 			continue;
 		}
 		const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+		if (merged) {
+			diag_mm_merged++;
+		}
 		if (!merged && !pending.source.particles && !pending.bake.captured) {
 			fallbacks.push_back({ i, instance_data });
+			uint32_t why = 5;
+			if (!pending.source.gpu_buffer.is_valid()) {
+				why = 0;
+			} else if (pending.source.stride > 0xffu) {
+				why = 1;
+			} else if (mesh_storage->mesh_surface_get_format(pending.mesh_surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+				why = 2;
+			} else if (mesh_storage->mesh_surface_get_vertex_count(pending.mesh_surface) == 0) {
+				why = 4;
+			} else if (_rt_merged_triangle_count(pending.source, pending.mesh_surface, false) == 0) {
+				why = 3;
+			}
+			diag_mm_why[why]++;
+			diag_mm_expanded_surfaces++;
+			diag_mm_expanded_instances += pending.source.count;
 		}
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
@@ -4399,6 +4422,15 @@ void RTTlasBuilder::finish() {
 	}
 	if (pending_surface_count > 0) {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
+	}
+	static const bool diag = OS::get_singleton()->get_environment("GODOT_RT_TLAS_STATS") == "1";
+	static uint64_t diag_next_usec = 0;
+	if (diag && OS::get_singleton()->get_ticks_usec() >= diag_next_usec) {
+		diag_next_usec = OS::get_singleton()->get_ticks_usec() + 1000000;
+		print_line(vformat("[rt-tlas] instances %d: multimesh merged %d, expanded %d surfaces = %d instances, other %d; not merged because: no GPU buffer %d, stride %d, compressed %d, over cap %d, no vertices %d, merge build refused %d",
+				tlas_instance_count, diag_mm_merged, diag_mm_expanded_surfaces, diag_mm_expanded_instances,
+				int(tlas_instance_count) - int(diag_mm_merged) - int(diag_mm_expanded_instances),
+				diag_mm_why[0], diag_mm_why[1], diag_mm_why[2], diag_mm_why[3], diag_mm_why[4], diag_mm_why[5]));
 	}
 }
 
