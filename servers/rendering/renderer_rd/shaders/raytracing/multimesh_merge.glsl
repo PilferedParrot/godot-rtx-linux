@@ -105,6 +105,16 @@ layout(push_constant, std430) uniform PC {
 	float dead_x;
 	float dead_y;
 	float dead_z;
+	// Source compressed with ARRAY_FLAG_COMPRESS_ATTRIBUTES: UNORM16x4 positions in this AABB (w = axis-angle of the
+	// tangent frame), and one UNORM16x2 octahedral axis per vertex as the TBN section.
+	uint src_compressed;
+	float aabb_pos_x;
+	float aabb_pos_y;
+	float aabb_pos_z;
+	float aabb_size_x;
+	float aabb_size_y;
+	float aabb_size_z;
+	uint pad;
 }
 push;
 
@@ -162,8 +172,30 @@ void copy_captured(uint idx) {
 	}
 }
 
+// Tangent frame from a compressed vertex's octahedral axis and stored angle (Godot's _get_tbn_from_axis_angle).
+void compressed_tbn(vec3 p_axis, float p_angle_raw, out vec3 r_normal, out vec3 r_tangent, out float r_bitangent_sign) {
+	r_bitangent_sign = p_angle_raw > 0.5 ? 1.0 : -1.0;
+	float angle = abs(p_angle_raw * 2.0 - 1.0) * 3.14159265358979;
+	float c = cos(angle);
+	float s = sin(angle);
+	vec3 omc_axis = (1.0 - c) * p_axis;
+	vec3 s_axis = s * p_axis;
+	r_tangent = omc_axis.xxx * p_axis + vec3(c, -s_axis.z, s_axis.y);
+	r_normal = omc_axis.zzz * p_axis + vec3(-s_axis.y, s_axis.x, c);
+}
+
 void bake_instanced(uint idx, uint inst, uint vtx) {
-	vec3 p = uintBitsToFloat(uvec3(src_vtx.v[vtx * 3u + 0u], src_vtx.v[vtx * 3u + 1u], src_vtx.v[vtx * 3u + 2u]));
+	vec3 p;
+	float angle_raw = 0.0;
+	if (push.src_compressed != 0u) {
+		uint w0 = src_vtx.v[vtx * 2u + 0u];
+		uint w1 = src_vtx.v[vtx * 2u + 1u];
+		vec3 unit = vec3(float(w0 & 0xFFFFu), float(w0 >> 16u), float(w1 & 0xFFFFu)) / 65535.0;
+		p = vec3(push.aabb_pos_x, push.aabb_pos_y, push.aabb_pos_z) + unit * vec3(push.aabb_size_x, push.aabb_size_y, push.aabb_size_z);
+		angle_raw = float(w1 >> 16u) / 65535.0;
+	} else {
+		p = uintBitsToFloat(uvec3(src_vtx.v[vtx * 3u + 0u], src_vtx.v[vtx * 3u + 1u], src_vtx.v[vtx * 3u + 2u]));
+	}
 
 	// MM buffer stores a row-major 3x4 transform per instance.
 	// Read the three rows, then transpose so GLSL's column-major mat3
@@ -186,7 +218,22 @@ void bake_instanced(uint idx, uint inst, uint vtx) {
 	dst_vtx.v[pos_base + 1u] = floatBitsToUint(wp.y);
 	dst_vtx.v[pos_base + 2u] = floatBitsToUint(wp.z);
 
-	if ((push.bake_flags & BAKE_TBN) != 0u) {
+	if ((push.bake_flags & BAKE_TBN) != 0u && push.src_compressed != 0u) {
+		uint a_packed = src_vtx.v[push.src_tbn_base_words + vtx];
+		vec3 axis = oct_to_vec3(vec2(float(a_packed & 0xFFFFu), float(a_packed >> 16u)) / 65535.0 * 2.0 - 1.0);
+		vec3 n, tg;
+		float bitan_sign;
+		compressed_tbn(axis, angle_raw, n, tg, bitan_sign);
+		uint tbn_dst = push.dst_tbn_base_words + idx * push.src_tbn_stride_words;
+		vec2 rn_oct = vec3_to_oct(normalize(rot * n));
+		dst_vtx.v[tbn_dst] = uint(rn_oct.x * 32767.5 + 32767.5) | (uint(rn_oct.y * 32767.5 + 32767.5) << 16u);
+		if (push.src_tbn_stride_words >= 2u) {
+			// The same tangent packing as the uncompressed path below (bitangent sign in the sign of y).
+			vec2 rt_oct = vec3_to_oct(normalize(rot * tg));
+			float t_raw_y = (abs(rt_oct.y) * 0.5 + 0.5) * bitan_sign;
+			dst_vtx.v[tbn_dst + 1u] = uint(rt_oct.x * 32767.5 + 32767.5) | (uint(t_raw_y * 32767.5 + 32767.5) << 16u);
+		}
+	} else if ((push.bake_flags & BAKE_TBN) != 0u) {
 		uint tbn_src = push.src_tbn_base_words + vtx * push.src_tbn_stride_words;
 		uint n_packed = src_vtx.v[tbn_src];
 
