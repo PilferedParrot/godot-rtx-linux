@@ -359,10 +359,7 @@ static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void
 	if (!p_captured && p_source.stride > 0xffu) {
 		return 0;
 	}
-	// Compressed positions are UNORM16x4, not float3.
-	if (!p_captured && (mesh_storage->mesh_surface_get_format(p_mesh_surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
-		return 0;
-	}
+	// Compressed meshes (UNORM16 positions, axis-angle normal and tangent) are decoded by the merge bake.
 	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface, 0);
 	const bool indexed = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, 0).is_valid() && index_count > 0;
@@ -3662,6 +3659,14 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	}
 	// Byte offset of the TBN block in the source vertex buffer.
 	uint32_t src_tbn_byte_offset = vertex_count * 12; // after all float3 positions
+	// A compressed source (Godot's ARRAY_FLAG_COMPRESS_ATTRIBUTES, the import default) stores per vertex a UNORM16x4
+	// position in the surface AABB, whose w is the tangent's axis-angle, then a UNORM16x2 octahedral axis. The bake
+	// decodes it into the same float3 + packed TBN layout as an uncompressed source. Captures are always float3.
+	const bool src_compressed = (surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && !p_inputs.captured;
+	const AABB src_aabb = src_compressed ? mesh_storage->mesh_surface_get_aabb(p_mesh_surface) : AABB();
+	if (src_compressed) {
+		src_tbn_byte_offset = vertex_count * 8; // after all UNORM16x4 positions
+	}
 
 	// Merged vertex buffer: [float3 pos × N*V] + [packed TBN × N*V] (if TBN present).
 	uint32_t merged_vtx_bytes = instance_count * vertex_count * 12 + (has_tbn ? instance_count * vertex_count * tbn_stride : 0);
@@ -3782,6 +3787,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			uint32_t attr_stride_words;
 			uint32_t billboard_index;
 			float dead_position[3];
+			uint32_t src_compressed;
+			float aabb_position[3];
+			float aabb_size[3];
+			uint32_t pad;
 		};
 		static_assert(sizeof(MergePC) % 16 == 0);
 
@@ -3804,6 +3813,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		pc.dead_position[0] = p_source.dead_position.x;
 		pc.dead_position[1] = p_source.dead_position.y;
 		pc.dead_position[2] = p_source.dead_position.z;
+		pc.src_compressed = src_compressed ? 1u : 0u;
+		pc.aabb_position[0] = src_aabb.position.x;
+		pc.aabb_position[1] = src_aabb.position.y;
+		pc.aabb_position[2] = src_aabb.position.z;
+		pc.aabb_size[0] = src_aabb.size.x;
+		pc.aabb_size[1] = src_aabb.size.y;
+		pc.aabb_size[2] = src_aabb.size.z;
 
 		rd->compute_list_bind_compute_pipeline(p_compute_list, mm_merge_shader.pipeline[mode]);
 		rd->compute_list_bind_uniform_set(p_compute_list, merge_uniform_set, 0);
