@@ -5006,6 +5006,21 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 		RID &handle = camera_dependent ? state->billboard_mm_entries[pending.billboard_key] : rt._shared_merged_mm_handle(pending.source, pending.surface_key);
 		job.entry = rt._access_merged_mm_slot(handle);
 		if (!pending.source.particles && !camera_dependent) {
+			// A MultiMesh is merged into a BLAS of its own only once its contents have stayed unchanged for
+			// multimesh_merge_settle_frames; until then it is traced through the shared per-mesh BLAS, one TLAS instance
+			// per instance. A MultiMesh replaced or rewritten every few frames (streamed foliage tiles) would otherwise
+			// cost a new merged BLAS build at each change. Once merged it stays merged, and changes are refits.
+			static const uint32_t settle_frames = (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_merge_settle_frames");
+			if (settle_frames > 0 && job.entry && !job.entry->blas_built_once) {
+				const uint32_t frame = RSG::rasterizer->get_frame_number();
+				if (job.entry->settle_since_frame == UINT32_MAX || job.entry->settle_last_change != pending.source.last_change) {
+					job.entry->settle_since_frame = frame;
+					job.entry->settle_last_change = pending.source.last_change;
+				}
+				if (frame - job.entry->settle_since_frame < settle_frames) {
+					job.entry = nullptr;
+				}
+			}
 			continue;
 		}
 		RTSchedulerItem item;

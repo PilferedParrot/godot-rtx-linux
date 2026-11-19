@@ -3363,6 +3363,9 @@
 			Enable this only when [MultiMesh] nodes with frequently updated transforms are present in path-traced scenes and the GPU readback stall is measurable.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
+		<member name="rendering/pathtracing/multimesh_merge_settle_frames" type="int" setter="" getter="" default="60">
+			Number of frames a [MultiMesh]'s contents must stay unchanged before the path tracer merges it into an acceleration structure of its own. Until then it is traced through the shared per-mesh acceleration structure, with one top-level instance per [MultiMesh] instance. This avoids building a new merged acceleration structure for a [MultiMesh] that is replaced or rewritten every few frames, such as streamed foliage tiles. Once merged, a [MultiMesh] stays merged and later changes are refitted. [code]0[/code] merges every eligible [MultiMesh] at once.
+		</member>
 		<member name="rendering/pathtracing/multimesh_merged_blas_max_triangles" type="int" setter="" getter="" default="65536">
 			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. When the combined triangle count exceeds this value, the path tracer falls back to one TLAS entry per instance sharing a common BLAS instead. Lower this value to reduce peak GPU memory for large MultiMeshes; raise it to prefer the merged path (which avoids per-instance TLAS overhead).
 			[b]Note:[/b] Requires a restart to take effect.

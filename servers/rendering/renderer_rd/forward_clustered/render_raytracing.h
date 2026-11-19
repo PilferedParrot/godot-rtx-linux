@@ -884,6 +884,9 @@ struct RTMergedMMEntry {
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
 	bool blas_built_once = false;
+	// Settling (rendering/pathtracing/multimesh_merge_settle_frames): the frame its contents were last seen to change.
+	uint32_t settle_since_frame = UINT32_MAX;
+	uint64_t settle_last_change = 0;
 	bool indexed = false; // selects MODE_INDEXED vs MODE_NON_INDEXED variant
 	RTSurfaceData surface; // Traced geometry over the merged buffers, without motion vectors or BLAS.
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
