@@ -354,6 +354,11 @@ static uint64_t _rt_merged_triangle_count(const RTInstanceSource &p_source, void
 		return 0;
 	}
 	// Compressed meshes (UNORM16 positions, axis-angle normal and tangent) are decoded by the merge bake.
+	// Diagnostic, GODOT_RT_NO_COMPRESSED_MERGE=1: the behaviour before that, for before/after measurements.
+	static const bool no_compressed_merge = OS::get_singleton()->get_environment("GODOT_RT_NO_COMPRESSED_MERGE") == "1";
+	if (no_compressed_merge && !p_captured && (mesh_storage->mesh_surface_get_format(p_mesh_surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
+		return 0;
+	}
 	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface, 0);
 	const bool indexed = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, 0).is_valid() && index_count > 0;
