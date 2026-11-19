@@ -713,7 +713,13 @@ RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_env
 	if (is_debug_vis_mode(env_storage->environment_get_pathtracing_debug_mode(p_environment))) {
 		return RSE::PT_DENOISER_NONE;
 	}
-	return env_storage->environment_get_pathtracing_denoiser(p_environment);
+	const RSE::PathtracingDenoiser denoiser = env_storage->environment_get_pathtracing_denoiser(p_environment);
+#ifdef NGX_ENABLED
+	if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION && RendererRD::DLSSEffect::ray_reconstruction_failed()) {
+		return RSE::PT_DENOISER_NONE; // Ray reconstruction failed its start-up check on this GPU (logged once there).
+	}
+#endif
+	return denoiser;
 }
 
 uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled) {

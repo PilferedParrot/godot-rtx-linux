@@ -33,8 +33,10 @@
 // nvsdk_ngx_params_dlssd.h, nvsdk_ngx_helpers*_vk.h) and from this fork's Streamline
 // path in dlss.cpp; it contains no NVIDIA SDK code. Built only with
 // `scons dlss_ngx_sdk=<folder of the NGX SDK the builder fetched>`.
-// Today it drives DLSS Ray Reconstruction for the path tracer; plain DLSS super
-// resolution falls through to "not ready".
+// It drives DLSS Ray Reconstruction for the path tracer and DLSS super resolution otherwise.
+// Ray reconstruction is checked once at start-up on constant inputs, because on some GPUs
+// NVIDIA's library reports success and writes black (see LINUX_PATHTRACING.md); when the check
+// fails, the path tracer drops to no denoiser and DLSS super resolution does the upscaling.
 
 #include "dlss.h"
 
@@ -60,6 +62,8 @@ struct NGXState {
 	bool tried = false;
 	bool ok = false;
 	bool rr_available = false;
+	bool sr_available = false;
+	int rr_self_test = 0; // 0 not run, 1 passed, -1 failed.
 	VkDevice device = VK_NULL_HANDLE;
 	NVSDK_NGX_Parameter *caps = nullptr;
 };
@@ -84,6 +88,164 @@ String project_guid() {
 	}
 	String h = name.md5_text();
 	return h.substr(0, 8) + "-" + h.substr(8, 4) + "-" + h.substr(12, 4) + "-" + h.substr(16, 4) + "-" + h.substr(20, 12);
+}
+
+bool rr_usable() {
+	return ngx.rr_available && ngx.rr_self_test >= 0;
+}
+
+// The start-up check of ray reconstruction: one evaluation on 256x256 constant inputs (a flat,
+// rough, diffuse surface lit to colour 0.5, 0.4, 0.3), read back. A working ray reconstruction
+// returns about the input; the faults seen so far return black (RGB 0) or NaN.
+struct RRSelfTest {
+	static const int SIZE = 256;
+	RID color, output, depth, motion, diffuse, specular, normals, hit_distance;
+	NVSDK_NGX_Handle *handle = nullptr;
+	NVSDK_NGX_Parameter *params = nullptr;
+	NVSDK_NGX_Result create_result = NVSDK_NGX_Result_Fail;
+	NVSDK_NGX_Result eval_result = NVSDK_NGX_Result_Fail;
+};
+
+NVSDK_NGX_Resource_VK make_resource(RID p_texture, bool p_read_write);
+
+void rr_self_test_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	RRSelfTest *t = (RRSelfTest *)p_userdata;
+	VkCommandBuffer cmd = (VkCommandBuffer)RD::get_singleton()->get_device_driver()->command_buffer_get_native_handle(p_command_buffer);
+	if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&t->params))) {
+		return;
+	}
+	NVSDK_NGX_DLSSD_Create_Params create = {};
+	create.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+	create.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+	create.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+	create.InWidth = RRSelfTest::SIZE;
+	create.InHeight = RRSelfTest::SIZE;
+	create.InTargetWidth = RRSelfTest::SIZE;
+	create.InTargetHeight = RRSelfTest::SIZE;
+	create.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
+	create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+	t->create_result = NGX_VULKAN_CREATE_DLSSD_EXT1(ngx.device, cmd, 1, 1, &t->handle, t->params, &create);
+	if (NVSDK_NGX_FAILED(t->create_result) || t->handle == nullptr) {
+		return;
+	}
+	NVSDK_NGX_Resource_VK color = make_resource(t->color, false);
+	NVSDK_NGX_Resource_VK output = make_resource(t->output, true);
+	NVSDK_NGX_Resource_VK depth = make_resource(t->depth, false);
+	NVSDK_NGX_Resource_VK motion = make_resource(t->motion, false);
+	NVSDK_NGX_Resource_VK diffuse = make_resource(t->diffuse, false);
+	NVSDK_NGX_Resource_VK specular = make_resource(t->specular, false);
+	NVSDK_NGX_Resource_VK normals = make_resource(t->normals, false);
+	NVSDK_NGX_Resource_VK hit_distance = make_resource(t->hit_distance, false);
+	float world_to_view[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	const float f = 1.0f / Math::tan(Math::deg_to_rad(30.0f));
+	const float zn = 0.1f, zf = 1000.0f;
+	float view_to_clip[16] = { f, 0, 0, 0, 0, f, 0, 0, 0, 0, zf / (zn - zf), zf * zn / (zn - zf), 0, 0, -1, 0 };
+	NVSDK_NGX_VK_DLSSD_Eval_Params eval = {};
+	eval.pInColor = &color;
+	eval.pInOutput = &output;
+	eval.pInDepth = &depth;
+	eval.pInMotionVectors = &motion;
+	eval.pInDiffuseAlbedo = &diffuse;
+	eval.pInSpecularAlbedo = &specular;
+	eval.pInNormals = &normals;
+	eval.pInRoughness = &normals;
+	eval.pInSpecularHitDistance = &hit_distance;
+	eval.InRenderSubrectDimensions.Width = RRSelfTest::SIZE;
+	eval.InRenderSubrectDimensions.Height = RRSelfTest::SIZE;
+	eval.InReset = 1;
+	eval.InMVScaleX = 1.0f;
+	eval.InMVScaleY = 1.0f;
+	eval.InPreExposure = 1.0f;
+	eval.InExposureScale = 1.0f;
+	eval.InFrameTimeDeltaInMsec = 16.0f;
+	eval.pInWorldToViewMatrix = world_to_view;
+	eval.pInViewToClipMatrix = view_to_clip;
+	t->eval_result = NGX_VULKAN_EVALUATE_DLSSD_EXT(cmd, t->handle, t->params, &eval);
+}
+
+// Returns true when ray reconstruction gives a picture on this GPU. GODOT_NGX_RR_SELF_TEST=0 skips the
+// check (trusts NGX); =fail makes it fail, to try the fallback on a GPU where ray reconstruction works.
+bool run_rr_self_test() {
+	const String mode = OS::get_singleton()->get_environment("GODOT_NGX_RR_SELF_TEST");
+	if (mode == "0") {
+		return true;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	RRSelfTest t;
+	auto make = [&](RD::DataFormat p_format, const Color &p_value) {
+		RD::TextureFormat tf;
+		tf.format = p_format;
+		tf.width = RRSelfTest::SIZE;
+		tf.height = RRSelfTest::SIZE;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT |
+				RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		RID tex = rd->texture_create(tf, RD::TextureView());
+		rd->texture_clear(tex, p_value, 0, 1, 0, 1);
+		return tex;
+	};
+	t.color = make(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, Color(0.5, 0.4, 0.3, 1.0));
+	t.output = make(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, Color(0, 0, 0, 0));
+	t.depth = make(RD::DATA_FORMAT_R32_SFLOAT, Color(0.5, 0, 0, 0));
+	t.motion = make(RD::DATA_FORMAT_R16G16_SFLOAT, Color(0, 0, 0, 0));
+	t.diffuse = make(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, Color(0.6, 0.5, 0.4, 1.0));
+	t.specular = make(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, Color(0.04, 0.04, 0.04, 1.0));
+	t.normals = make(RD::DATA_FORMAT_R16G16B16A16_SFLOAT, Color(0, 0, 1, 0.8)); // Roughness in w.
+	t.hit_distance = make(RD::DATA_FORMAT_R16_SFLOAT, Color(10, 0, 0, 0));
+	RD::CallbackResource res[8];
+	res[0].rid = t.output;
+	res[0].usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE;
+	RID inputs[] = { t.color, t.depth, t.motion, t.diffuse, t.specular, t.normals, t.hit_distance };
+	for (int i = 0; i < 7; i++) {
+		res[i + 1].rid = inputs[i];
+		res[i + 1].usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE;
+	}
+	rd->driver_callback_add((RDD::DriverCallback)rr_self_test_callback, &t, VectorView<RD::CallbackResource>(res, 8));
+	const Vector<uint8_t> data = rd->texture_get_data(t.output, 0); // Flushes and waits.
+	double sum[3] = { 0, 0, 0 };
+	int non_finite = 0;
+	const int pixels = RRSelfTest::SIZE * RRSelfTest::SIZE;
+	if (data.size() == pixels * 8) {
+		const uint16_t *px = (const uint16_t *)data.ptr();
+		for (int i = 0; i < pixels; i++) {
+			for (int c = 0; c < 3; c++) {
+				const float v = Math::half_to_float(px[i * 4 + c]);
+				if (!Math::is_finite(v)) {
+					non_finite++;
+				} else {
+					sum[c] += v;
+				}
+			}
+		}
+	}
+	if (t.handle) {
+		NVSDK_NGX_VULKAN_ReleaseFeature(t.handle);
+	}
+	if (t.params) {
+		NVSDK_NGX_VULKAN_DestroyParameters(t.params);
+	}
+	RID all[] = { t.color, t.output, t.depth, t.motion, t.diffuse, t.specular, t.normals, t.hit_distance };
+	for (const RID &rid : all) {
+		rd->free_rid(rid);
+	}
+	const double mr = sum[0] / pixels, mg = sum[1] / pixels, mb = sum[2] / pixels;
+	// Expect about (0.5, 0.4, 0.3): accept anything within a factor of two, with no NaN.
+	bool ok = NVSDK_NGX_SUCCEED(t.create_result) && NVSDK_NGX_SUCCEED(t.eval_result) && non_finite == 0 && mr > 0.25 && mr < 1.0 &&
+			mg > 0.2 && mg < 0.8 && mb > 0.15 && mb < 0.6;
+	if (mode == "fail") {
+		ok = false;
+	}
+	print_verbose(vformat("DLSS (NGX): ray reconstruction self-test: create 0x%08x, evaluate 0x%08x, output mean %.4f %.4f %.4f (expected about 0.5 0.4 0.3), %d non-finite, %.1f ms%s.",
+			(uint32_t)t.create_result, (uint32_t)t.eval_result, mr, mg, mb, non_finite, (OS::get_singleton()->get_ticks_usec() - start) / 1000.0,
+			mode == "fail" ? " (failure forced by GODOT_NGX_RR_SELF_TEST=fail)" : ""));
+	if (!ok) {
+		WARN_PRINT(vformat("DLSS (NGX): ray reconstruction does not work on %s (self-test output %.3f %.3f %.3f, expected about 0.5 0.4 0.3%s; "
+						   "NVIDIA's library reports success but writes black on RTX 50 GPUs with DLSS 310.9.16, see LINUX_PATHTRACING.md). "
+						   "Using the path tracer without a denoiser%s instead.",
+				rd->get_device_name(), mr, mg, mb, mode == "fail" ? ", failure forced by GODOT_NGX_RR_SELF_TEST=fail" : "",
+				ngx.sr_available ? ", upscaled by DLSS super resolution," : ""));
+	}
+	return ok;
 }
 
 bool ngx_init() {
@@ -142,8 +304,16 @@ bool ngx_init() {
 	int available = 0;
 	NVSDK_NGX_Parameter_GetI(ngx.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available);
 	ngx.rr_available = available != 0;
+	available = 0;
+	NVSDK_NGX_Parameter_GetI(ngx.caps, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+	ngx.sr_available = available != 0;
 	ngx.ok = true;
-	print_line(vformat("DLSS (NGX): initialised; ray reconstruction %s.", ngx.rr_available ? "available" : "not available"));
+	if (ngx.rr_available) {
+		ngx.rr_self_test = run_rr_self_test() ? 1 : -1;
+	}
+	print_line(vformat("DLSS (NGX): initialised on %s; ray reconstruction %s, super resolution %s.", rd->get_device_name(),
+			!ngx.rr_available ? "not available" : (ngx.rr_self_test < 0 ? "FAILED its self-test (off)" : "available"),
+			ngx.sr_available ? "available" : "not available"));
 	return true;
 }
 
@@ -197,7 +367,13 @@ public:
 	NVSDK_NGX_Parameter *params = nullptr;
 	Size2i internal_size;
 	Size2i target_size;
-	bool created_rr = false;
+	enum Mode {
+		MODE_NONE,
+		MODE_RR,
+		MODE_SR,
+	};
+	Mode mode = MODE_NONE; // What upscale() was last asked for.
+	Mode created = MODE_NONE; // What `handle` is.
 	bool failed = false;
 
 	~DLSSContextNGX() override {
@@ -251,8 +427,16 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		--context->delay;
 		return;
 	}
-	if (!p_params.dlss_rr || !ngx.rr_available) {
-		return; // Super resolution alone is not wired through NGX yet.
+	if (p_params.dlss_rr) {
+		context->mode = DLSSContextNGX::MODE_RR;
+		if (!rr_usable()) {
+			return; // The path tracer switches to no denoiser (and so to super resolution) from the next frame.
+		}
+	} else {
+		context->mode = DLSSContextNGX::MODE_SR;
+		if (!ngx.sr_available) {
+			return;
+		}
 	}
 
 	context->last_parameters = p_params;
@@ -292,9 +476,10 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 	res[n++].usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE;
 	RID inputs[] = { p_params.color, p_params.depth, p_params.velocity, p_params.dlss_rr_diffuse_albedo,
 		p_params.dlss_rr_specular_albedo, p_params.dlss_rr_normal_roughness, p_params.dlss_rr_specular_hit_dist };
-	for (const RID &rid : inputs) {
-		ERR_FAIL_COND_MSG(!rid.is_valid(), "DLSS (NGX): a ray reconstruction input is missing.");
-		res[n].rid = rid;
+	const int input_count = p_params.dlss_rr ? 7 : 3; // Super resolution reads colour, depth and motion only.
+	for (int i = 0; i < input_count; i++) {
+		ERR_FAIL_COND_MSG(!inputs[i].is_valid(), "DLSS (NGX): an input is missing.");
+		res[n].rid = inputs[i];
 		res[n++].usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE;
 	}
 	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)DLSSEffect::_upscale_internal_graph_callback, p_params.context, VectorView<RD::CallbackResource>(res, n));
@@ -303,6 +488,61 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {
 	DLSSContextNGX *context = (DLSSContextNGX *)p_params.context;
 	VkCommandBuffer cmd = (VkCommandBuffer)RD::get_singleton()->get_device_driver()->command_buffer_get_native_handle(cmdid);
+	const bool rr = p_params.dlss_rr;
+	if (context->handle != nullptr && context->created != (rr ? DLSSContextNGX::MODE_RR : DLSSContextNGX::MODE_SR)) {
+		NVSDK_NGX_VULKAN_ReleaseFeature(context->handle); // Switched between ray reconstruction and super resolution.
+		context->handle = nullptr;
+	}
+	if (context->handle == nullptr && !rr) {
+		if (context->params == nullptr && NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&context->params))) {
+			context->failed = true;
+			ERR_FAIL_MSG("DLSS (NGX): could not allocate parameters.");
+		}
+		NVSDK_NGX_DLSS_Create_Params create = {};
+		create.Feature.InWidth = context->internal_size.width;
+		create.Feature.InHeight = context->internal_size.height;
+		create.Feature.InTargetWidth = context->target_size.width;
+		create.Feature.InTargetHeight = context->target_size.height;
+		create.Feature.InPerfQualityValue = quality_for(context->internal_size, context->target_size);
+		// As the Streamline path: HDR colour, low-resolution motion vectors, DLSS's own exposure.
+		create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+				NVSDK_NGX_DLSS_Feature_Flags_AutoExposure | (p_params.reverse_depth ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
+		NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT1(ngx.device, cmd, 1, 1, &context->handle, context->params, &create);
+		if (NVSDK_NGX_FAILED(r) || context->handle == nullptr) {
+			context->failed = true;
+			ERR_FAIL_MSG(vformat("DLSS (NGX): could not create super resolution at %dx%d -> %dx%d (0x%08x).",
+					context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height, (uint32_t)r));
+		}
+		context->created = DLSSContextNGX::MODE_SR;
+		print_verbose(vformat("DLSS (NGX): super resolution created at %dx%d -> %dx%d.", context->internal_size.width, context->internal_size.height,
+				context->target_size.width, context->target_size.height));
+	}
+	if (!rr) {
+		NVSDK_NGX_Resource_VK color = make_resource(p_params.color, false);
+		NVSDK_NGX_Resource_VK output = make_resource(p_params.output, true);
+		NVSDK_NGX_Resource_VK depth = make_resource(p_params.depth, false);
+		NVSDK_NGX_Resource_VK motion = make_resource(p_params.velocity, false);
+		NVSDK_NGX_VK_DLSS_Eval_Params eval = {};
+		eval.Feature.pInColor = &color;
+		eval.Feature.pInOutput = &output;
+		eval.pInDepth = &depth;
+		eval.pInMotionVectors = &motion;
+		eval.InJitterOffsetX = p_params.jitter.x;
+		eval.InJitterOffsetY = p_params.jitter.y;
+		eval.InRenderSubrectDimensions.Width = context->internal_size.width;
+		eval.InRenderSubrectDimensions.Height = context->internal_size.height;
+		eval.InReset = p_params.reset_accumulation ? 1 : 0;
+		eval.InMVScaleX = float(context->internal_size.width); // Decoded motion vectors are in UV units.
+		eval.InMVScaleY = float(context->internal_size.height);
+		eval.InPreExposure = 1.0f;
+		eval.InExposureScale = 1.0f;
+		eval.InFrameTimeDeltaInMsec = p_params.delta_time * 1000.0f;
+		NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, context->handle, context->params, &eval);
+		if (NVSDK_NGX_FAILED(r)) {
+			ERR_PRINT_ONCE(vformat("DLSS (NGX): super resolution evaluation failed (0x%08x).", (uint32_t)r));
+		}
+		return;
+	}
 
 	if (context->handle == nullptr) {
 		if (context->params == nullptr) {
@@ -329,7 +569,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			ERR_FAIL_MSG(vformat("DLSS (NGX): could not create ray reconstruction at %dx%d -> %dx%d (0x%08x).",
 					context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height, (uint32_t)r));
 		}
-		context->created_rr = true;
+		context->created = DLSSContextNGX::MODE_RR;
 		print_verbose(vformat("DLSS (NGX): ray reconstruction created at %dx%d -> %dx%d.", context->internal_size.width, context->internal_size.height,
 				context->target_size.width, context->target_size.height));
 	}
@@ -385,7 +625,21 @@ void DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDriver *p_drive
 
 bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	DLSSContextNGX *context = (DLSSContextNGX *)p_context;
-	return context != nullptr && !context->failed && context->delay <= 0 && ngx.rr_available && context->last_parameters.dlss_rr;
+	if (context == nullptr || context->failed || context->delay > 0) {
+		return false;
+	}
+	switch (context->mode) {
+		case DLSSContextNGX::MODE_RR:
+			return rr_usable();
+		case DLSSContextNGX::MODE_SR:
+			return ngx.sr_available;
+		default:
+			return false;
+	}
+}
+
+bool DLSSEffect::ray_reconstruction_failed() {
+	return ngx.rr_self_test < 0;
 }
 
 #endif // NGX_ENABLED

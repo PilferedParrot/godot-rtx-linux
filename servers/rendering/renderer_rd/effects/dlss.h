@@ -88,6 +88,8 @@ public:
 	DLSSContext *create_context(Size2i p_internal_size, Size2i p_target_size);
 	void upscale(const DLSSContext::Parameters &p_params);
 	bool is_ready(DLSSContext *context);
+	// True once the NGX path's start-up check found that ray reconstruction writes no picture on this GPU.
+	static bool ray_reconstruction_failed();
 
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);

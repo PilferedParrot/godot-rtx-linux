@@ -1,7 +1,7 @@
 # Path tracing and DLSS on Linux with this fork
 
 This branch is NVIDIA's path-tracing Godot fork (`NVIDIA-RTX/godot`, branch `backport/nvidia-pt-dlss-4.6.3`,
-commit `5348674`), plus ten commits that make it build, path-trace and run DLSS Ray Reconstruction on Linux.
+commit `5348674`), plus the commits below that make it build, path-trace and run DLSS on Linux.
 Upstream, DLSS goes through Streamline, which is Windows-only; here it goes through NGX directly.
 
 Status, November 2026:
@@ -110,7 +110,25 @@ Run it (`--gpu-index` picks the GPU in `vulkaninfo --summary` order):
 Without the denoiser the image is 1 sample per pixel and grainy; with ray reconstruction it is clean (RTX 30 series;
 see below for RTX 50). With `--verbose`, NGX writes its own logs to `~/.cache/godot-ngx/`.
 
-## The ten commits
+## Which GPUs ray reconstruction works on
+
+DLSS SDK 310.9.16, Linux, drivers 580.178.04 and 595.99.02, through both NGX's Vulkan and CUDA APIs:
+
+| GPU | architecture | ray reconstruction | super resolution |
+|---|---|---|---|
+| RTX 3060 Ti | Ampere, sm_86 | works (presets D, E, F) | works |
+| RTX 5070 Ti | Blackwell, sm_120 | **black** (all presets; see "Not solved") | works |
+
+Other cards are untested. Every RTX 50 card is sm_120 and runs the same NVIDIA kernels, so expect the same fault
+there with this SDK; RTX 40 (sm_89) is the architecture the older presets' code is compiled for, and RTX 20 and 30
+were never seen to fail. The engine does not rely on this table: when NGX starts, the DLSS effect evaluates ray
+reconstruction once on 256x256 constant inputs and reads the result back (about 0.5, 0.4, 0.3 when it works). If
+it fails, the log says so in one warning naming the GPU, the path tracer runs without a denoiser, and DLSS super
+resolution does the upscaling, so a broken ray reconstruction never shows a black frame. With `--verbose` the
+check's numbers and time are printed. `GODOT_NGX_RR_SELF_TEST=0` skips the check; `=fail` forces the fallback, to
+try it on a card where ray reconstruction works.
+
+## The commits
 
 | # | What it fixes | Offer upstream? |
 |---|---|---|
@@ -124,6 +142,8 @@ see below for RTX 50). With `--verbose`, NGX writes its own logs to `~/.cache/go
 | 0008 | MultiMeshes whose meshes use compressed vertex attributes (Godot's import default) can be merged into one BLAS; they were always expanded to one TLAS instance per instance, rebuilt on the CPU every frame. | Yes |
 | 0009 | Diagnostic: `GODOT_RT_NO_COMPRESSED_MERGE=1` restores the behaviour before 0008, for before/after measurements. | No |
 | 0010 | `rendering/pathtracing/multimesh_merge_settle_frames`: a MultiMesh is merged only once its contents have stayed unchanged that many frames, so MultiMeshes replaced every few frames do not cost a new BLAS build at each change. | Yes |
+| 0011, 0012 | This page. | No |
+| 0013 | DLSS through NGX: a start-up check of ray reconstruction with a fallback (above), and DLSS super resolution through NGX (raster, or the path tracer without ray reconstruction). | Yes, with 0004 |
 
 ## Not solved
 
