@@ -172,6 +172,9 @@ vec2 fetch_uv2(in GeometryData geom, uint i0, uint i1, uint i2, vec3 bary) {
 // ============================================================================
 // PRIMARY RAY DIFFERENTIALS (for screen-space derivatives in hit shaders)
 // ============================================================================
+// Ray tracing stages only: gl_LaunchIDEXT, gl_LaunchSizeEXT and the ray built-ins do not exist in the compute
+// shaders that include this file for ray queries (volumetric_fog_ray_query_inc.glsl defines RT_RAY_QUERY_ONLY).
+#ifndef RT_RAY_QUERY_ONLY
 // World direction of the primary ray through a pixel position, as the raygen shader builds it.
 vec3 rt_primary_ray_direction(vec2 p_pixel) {
 	vec2 d = p_pixel / vec2(gl_LaunchSizeEXT.xy) * 2.0 - 1.0;
@@ -236,6 +239,7 @@ bool rt_primary_hit_differentials(in GeometryData geom, vec2 p_attribs, vec3 p_h
 	r_dby = vec3(-by1 - by2, by1, by2);
 	return true;
 }
+#endif // RT_RAY_QUERY_ONLY
 
 // ============================================================================
 // VERTEX COLOR FETCHING (RGBA8 packed in uint32)
