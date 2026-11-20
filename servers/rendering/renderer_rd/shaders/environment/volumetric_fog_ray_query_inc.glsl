@@ -7,6 +7,7 @@
 
 #include "../raytracing/raytracing_inc.glsl"
 
+#define RT_RAY_QUERY_ONLY
 #include "../raytracing/raytracing_hit_inc.glsl"
 
 layout(set = 1, binding = 0) uniform accelerationStructureEXT tlas;
