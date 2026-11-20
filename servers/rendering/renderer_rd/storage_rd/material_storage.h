@@ -290,6 +290,9 @@ private:
 public:
 	static MaterialStorage *get_singleton();
 
+	// Fills a material uniform's value in std140 layout, arrays included, as the raster material buffer does.
+	static void fill_std140_variant_ubo_value(ShaderLanguage::DataType p_type, int p_array_size, const Variant &p_value, uint8_t *r_data, bool p_linear_color);
+
 	MaterialStorage();
 	virtual ~MaterialStorage();
 
