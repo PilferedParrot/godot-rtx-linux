@@ -251,10 +251,12 @@ vec3 lights_projector_color(RTLightData light, vec3 p_dir) {
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
+	uint cull_flags = (p_shadow_mask & RT_SHADOW_CULL_BACK_BIT) != 0u ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
+	p_shadow_mask &= 0xFFu;
 #ifdef USE_RAY_QUERY_SHADOWS
 	// Ray queries are faster but approximate custom or animated material outputs
 	// with a direct albedo texture sample.
-	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
+	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask | (cull_flags != 0u ? RT_SHADOW_CULL_BACK_BIT : 0u), 0.0, rng_state);
 #elif defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
@@ -269,7 +271,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT | cull_flags,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
@@ -294,7 +296,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 	path_pack(payload, shadow_ps);
 
 	traceRayEXT(tlas,
-			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT,
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsNoOpaqueEXT | cull_flags,
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
@@ -315,7 +317,7 @@ vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction,
 	if (light.shadow_opacity <= 0.001) {
 		return vec3(1.0);
 	}
-	vec3 traced = lights_trace_shadow_ray(origin, direction, max_dist, (light.light_masks >> 24u) & p_receiver_shadow_mask, rng_state);
+	vec3 traced = lights_trace_shadow_ray(origin, direction, max_dist, ((light.light_masks >> 24u) & p_receiver_shadow_mask) | (p_receiver_shadow_mask & RT_SHADOW_CULL_BACK_BIT), rng_state);
 	return mix(vec3(1.0), traced, light.shadow_opacity);
 }
 

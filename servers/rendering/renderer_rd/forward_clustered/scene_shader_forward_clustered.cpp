@@ -329,6 +329,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	bool local_uses_depth_prepass_alpha = false;
 	bool local_rt_force_opaque = false;
 	bool local_rt_force_transparent = false;
+	bool local_rt_closed_shadow = false;
 
 	ShaderCompiler::IdentifierActions actions;
 	actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
@@ -345,6 +346,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 
 	actions.render_mode_flags["rt_force_opaque"] = &local_rt_force_opaque;
 	actions.render_mode_flags["rt_force_transparent"] = &local_rt_force_transparent;
+	actions.render_mode_flags["rt_closed_shadow"] = &local_rt_closed_shadow;
 
 	actions.render_mode_values["alpha_to_coverage"] = Pair<int *, int>(&alpha_antialiasing_modei, ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
 	actions.render_mode_values["alpha_to_coverage_and_one"] = Pair<int *, int>(&alpha_antialiasing_modei, ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE);
@@ -418,6 +420,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	rt->uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(rt->blend_mode));
 	rt->force_opaque = local_rt_force_opaque;
 	rt->force_transparent = local_rt_force_transparent;
+	rt->closed_shadow = local_rt_closed_shadow;
 
 	rt->uses_screen_texture = rt_gen_code.uses_screen_texture;
 	rt->uses_depth_texture = rt_gen_code.uses_depth_texture || local_uses_scene_depth;

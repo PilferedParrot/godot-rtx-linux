@@ -92,6 +92,9 @@ struct InstanceMotionData {
 #define RT_MAT_FLAG_UV2_TRIPLANAR 32768u
 #define RT_MAT_FLAG_UV2_TRIPLANAR_WORLD 65536u
 #define RT_MAT_FLAG_INSTANCE_FADE 131072u
+#define RT_MAT_FLAG_CLOSED_SHADOW 262144u
+// Bit 8 of a shadow ray mask (above the 8-bit TLAS cull mask): cull back faces (RT_MAT_FLAG_CLOSED_SHADOW receivers).
+#define RT_SHADOW_CULL_BACK_BIT 0x100u
 
 // Multi-bit fields fill the top bits so new single-bit flags can grow upward.
 // Blend class of transparent surfaces (bits 25-27). Opaque surfaces leave 0.
