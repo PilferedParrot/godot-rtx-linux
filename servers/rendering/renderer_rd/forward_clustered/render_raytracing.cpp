@@ -4027,6 +4027,9 @@ static uint32_t _rt_surface_mat_flags(const SceneShaderForwardClustered::ShaderD
 		if (sd->fog_disabled) {
 			flags |= RT_MAT_FLAG_FOG_DISABLED;
 		}
+		if (sd->rt && sd->rt->closed_shadow) {
+			flags |= RT_MAT_FLAG_CLOSED_SHADOW;
+		}
 	}
 	if (p_class == SceneShaderForwardClustered::ShaderData::RT_BLEND_OPAQUE) {
 		return flags;

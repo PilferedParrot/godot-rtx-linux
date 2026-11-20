@@ -439,6 +439,9 @@ enum {
 	RT_MAT_FLAG_UV2_TRIPLANAR_WORLD = 65536u,
 	// Opaque material traced as transparent only because of the instance fade; it ignores material alpha like raster.
 	RT_MAT_FLAG_INSTANCE_FADE = 131072u,
+	// render_mode rt_closed_shadow: shadow rays from this surface cull back faces, so a closed opaque mesh (a tree
+	// crown stand-in) does not shadow itself, while it still shadows everything else and other closed meshes shadow it.
+	RT_MAT_FLAG_CLOSED_SHADOW = 262144u,
 	// Multi-bit fields fill the top bits so new single-bit flags can grow upward.
 	// Blend class of transparent surfaces (bits 25-27); opaque surfaces leave 0.
 	RT_MAT_BLEND_CLASS_SHIFT = 25u,

@@ -306,11 +306,13 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 }
 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
+// RT_SHADOW_CULL_BACK_BIT rides above the 8 group bits for rt_closed_shadow receivers.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
+	uint cull = (rt_entry_material_flags(p_geometry_idx) & RT_MAT_FLAG_CLOSED_SHADOW) != 0u ? RT_SHADOW_CULL_BACK_BIT : 0u;
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return 0xFFu | cull;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return (~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu) | cull;
 }
 
 // ============================================================================

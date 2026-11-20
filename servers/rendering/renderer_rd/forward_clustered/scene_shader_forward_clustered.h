@@ -333,6 +333,7 @@ public:
 			bool uses_normal_texture = false;
 			bool force_opaque = false; // render_mode rt_force_opaque
 			bool force_transparent = false; // render_mode rt_force_transparent
+			bool closed_shadow = false; // render_mode rt_closed_shadow: shadow rays leaving this surface skip back faces
 		};
 		RTClassification *rt = nullptr;
 
