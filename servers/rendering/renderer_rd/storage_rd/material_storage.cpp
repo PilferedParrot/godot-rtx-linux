@@ -1503,6 +1503,10 @@ bool MaterialStorage::Samplers::is_null() const {
 
 MaterialStorage *MaterialStorage::singleton = nullptr;
 
+void MaterialStorage::fill_std140_variant_ubo_value(ShaderLanguage::DataType p_type, int p_array_size, const Variant &p_value, uint8_t *r_data, bool p_linear_color) {
+	_fill_std140_variant_ubo_value(p_type, p_array_size, p_value, r_data, p_linear_color);
+}
+
 MaterialStorage *MaterialStorage::get_singleton() {
 	return singleton;
 }
