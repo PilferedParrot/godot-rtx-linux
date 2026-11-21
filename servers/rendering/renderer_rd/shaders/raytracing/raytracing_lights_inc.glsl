@@ -246,6 +246,29 @@ vec3 lights_projector_color(RTLightData light, vec3 p_dir) {
 // Shadow Ray (traceRayEXT pipeline)
 // ============================================================================
 
+#ifndef RT_HULL_SHADOW_MASK
+#define RT_HULL_SHADOW_MASK 0x40u
+#endif
+// Measurement only (GODOT_RT_DEBUG_HULL): 1 hulls traced without culling back faces, 2 the hull pass skipped.
+#ifndef RT_DEBUG_HULL
+#define RT_DEBUG_HULL 0u
+#endif
+
+// Shadow hulls (render_mode rt_shadow_hull, the hull lane of the TLAS): traced opaque, no any-hit, back faces culled,
+// before the ordinary shadow ray. A ray leaving from inside a closed hull meets only its back faces and escapes; one
+// from outside is stopped by the near shell or passes through a hole in it, then escapes through the far shell.
+bool lights_shadow_hull_hit(vec3 origin, vec3 direction, float max_dist) {
+	rayQueryEXT hull_rq;
+	if ((RT_DEBUG_HULL & 2u) != 0u) {
+		return false;
+	}
+	rayQueryInitializeEXT(hull_rq, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT | ((RT_DEBUG_HULL & 1u) != 0u ? 0u : gl_RayFlagsCullBackFacingTrianglesEXT),
+			RT_HULL_SHADOW_MASK, origin, 0.001, direction, max_dist - 0.001);
+	while (rayQueryProceedEXT(hull_rq)) {
+	}
+	return rayQueryGetIntersectionTypeEXT(hull_rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
 // Returns colored light transmittance.
 // Uses SkipClosestHitShader so only any_hit (alpha test) and miss are invoked.
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
@@ -253,6 +276,9 @@ vec3 lights_projector_color(RTLightData light, vec3 p_dir) {
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
 	uint cull_flags = (p_shadow_mask & RT_SHADOW_CULL_BACK_BIT) != 0u ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
 	p_shadow_mask &= 0xFFu;
+	if (p_shadow_mask != 0u && lights_shadow_hull_hit(origin, direction, max_dist)) {
+		return vec3(0.0);
+	}
 #ifdef USE_RAY_QUERY_SHADOWS
 	// Ray queries are faster but approximate custom or animated material outputs
 	// with a direct albedo texture sample.

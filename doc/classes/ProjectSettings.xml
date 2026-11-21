@@ -3341,6 +3341,12 @@
 			One in this many BLAS updates of dynamic geometry is a full rebuild instead of a refit, restoring the BVH quality that refits slowly lose as particles spread. Geometry updated every frame rebuilds every this many frames; each item has its own phase, so rebuilds spread evenly over frames.
 			Per shader, [code]render_mode rt_blas_refit[/code] only refits (foliage swaying in the wind) and [code]rt_blas_rebuild[/code] only rebuilds (spreading particles); [member GeometryInstance3D.rt_blas_update] overrides it per instance.
 		</member>
+		<member name="rendering/pathtracing/lanes/camera_only_layer" type="int" setter="" getter="" default="0">
+			A render layer (1 to 20, [code]0[/code] for none) whose instances the path tracer shows to camera rays and singular (mirror-like) reflection paths only: diffuse and rough bounce rays pass through them. With [member GeometryInstance3D.cast_shadow] off, such an instance is seen and nothing else. Pair it with a stand-in on [member rendering/pathtracing/lanes/secondary_only_layer] to let the camera see detailed geometry while light sees something cheaper.
+		</member>
+		<member name="rendering/pathtracing/lanes/secondary_only_layer" type="int" setter="" getter="" default="0">
+			A render layer (1 to 20, [code]0[/code] for none) whose instances the path tracer hides from camera rays and singular reflection paths but shows to diffuse and rough bounce rays, and, when they cast shadows (including [constant GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY]), to shadow rays. A material with [code]render_mode rt_shadow_hull[/code] on such an instance casts its shadow as a hull: shadow rays trace hulls opaque in a pass of their own with back faces culled, so a closed hull does not shadow what lies inside it and a ray from outside is stopped only by its near shell.
+		</member>
 		<member name="rendering/pathtracing/max_decals" type="int" setter="" getter="" default="1024">
 			Maximum number of [Decal]s the path tracer considers per frame, from [code]0[/code] to [code]65536[/code]. Decals around the camera, including those behind it, are gathered and the ones covering the largest solid angle are kept, preferring decals in front of the camera. Up to 4 decals are blended at any point; past that the bottom-most are dropped. Set to [code]0[/code] to compile decals out of the path tracing pipeline entirely. Changing between [code]0[/code] and a non-zero value switches pipelines, which may compile shaders.
 		</member>

@@ -544,13 +544,19 @@ constexpr RTTriangleFacing rt_triangle_facing(RSE::CullMode p_cull_mode, bool p_
 	return facing;
 }
 
-// Unified TLAS instance mask layout: bit 0 = opaque camera lane, bit 1 =
-// transparent camera lane, bits 2-7 = shadow-caster groups.
+// Unified TLAS instance mask layout: bit 0 = opaque camera lane (camera rays and singular reflection paths), bit 1 =
+// transparent camera lane, bits 2-5 = shadow-caster groups, bit 6 = shadow hulls (render_mode rt_shadow_hull: shadow
+// rays trace them in a pass of their own, opaque with back faces culled), bit 7 = bounce lane (diffuse and rough
+// path segments). Ordinary instances set bits 0 and 7; the project settings rendering/pathtracing/lanes/* name two
+// render layers that drop one of them (camera only, secondary rays only).
 enum : uint8_t {
 	RT_VIS_BIT = 0x01,
 	RT_MASK_TRANSPARENT = 0x02,
-	RT_SHADOW_GROUPS_MASK = 0xFC,
+	RT_SHADOW_GROUPS_MASK = 0x3C,
+	RT_HULL_SHADOW_BIT = 0x40,
+	RT_BOUNCE_BIT = 0x80,
 };
+static constexpr uint32_t RT_SHADOW_GROUP_COUNT = 4;
 
 // Volume TLAS instance masks (matches GLSL RT_VOLUME_MASK_*). Free bits are reserved for light volumes.
 enum : uint8_t {
@@ -810,6 +816,10 @@ struct RTPlanContext {
 	RTVertexCapture::Stamps view_stamps; // Per-view capture inputs: frame, camera, mode and instance uniform versions.
 	uint32_t rt_flags = 0; // SceneShaderRaytracing::RT_FLAG_* of the pipeline the view is traced with.
 	uint32_t camera_visible_layers = 0xFFFFFFFFu; // Camera lane input of the instance masks.
+	// Render layers of rendering/pathtracing/lanes/camera_only_layer and secondary_only_layer (0 when unset): an
+	// instance on the first is not in the bounce lane, one on the second not in the camera lane.
+	uint32_t camera_only_layers = 0;
+	uint32_t secondary_only_layers = 0;
 	RTVertexCapture::Mode capture_mode = RTVertexCapture::MODE_DISABLED;
 	const RTViewFrustum *frustum = nullptr; // Camera frustum of the view while its captures are prepared, else null.
 	// Plans may update caches at their isolated points: material misses and first shader dependency analysis.
@@ -964,7 +974,7 @@ struct RTViewportStateKey {
 			render_buffers(p_render_buffers), viewport(p_viewport), environment(p_environment) {}
 };
 
-// Per-frame table compressing 20-bit render layers into the six
+// Per-frame table compressing 20-bit render layers into the RT_SHADOW_GROUP_COUNT
 // shadow-caster group bits of the 8-bit TLAS instance mask. Two layer masks share a group iff they intersect the same
 // subset of this frame's light shadow_caster_masks.
 // SELF_SHADOWING casters get one extra group that only rays from SELF_SHADOWING receivers keep (RT_PARAM_SELF_SHADOW_MASK).
@@ -1017,7 +1027,7 @@ struct RTShadowGroupTable {
 		return sig;
 	}
 
-	// Lazily allocates a group per signature; past 6 groups, merges into the
+	// Lazily allocates a group per signature; past RT_SHADOW_GROUP_COUNT groups, merges into the
 	// last one (conservative: shadows may over-cast, never go missing).
 	uint8_t group_bits_for_layers(uint32_t p_layers) {
 		uint32_t sig = signature_for_layers(p_layers);
@@ -1025,14 +1035,14 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < 6) {
+		} else if (group_signatures.size() < RT_SHADOW_GROUP_COUNT) {
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
-			WARN_PRINT_ONCE("Raytracing: more than 6 shadow-caster layer groups in a frame; merging (shadows may over-cast).");
-			group = 5;
-			group_signatures[5] |= sig;
+			WARN_PRINT_ONCE("Raytracing: more than 4 shadow-caster layer groups in a frame; merging (shadows may over-cast).");
+			group = RT_SHADOW_GROUP_COUNT - 1;
+			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
 		return group_bit(group);
