@@ -5188,10 +5188,16 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 	instances.blass.push_back(p_blas);
 	instances.custom_indices.push_back(rt.geometry_data.size());
 	instances.sbt_offsets.push_back(p_key.sbt_offset);
-	instances.flags.push_back(_rt_tlas_flags(p_key, facing));
+	const uint32_t flags = _rt_tlas_flags(p_key, facing);
+	// A transparent surface is FORCE_OPAQUE so the camera's peel sees it by closest hit only; in the main TLAS, where
+	// only shadow rays meet it, it is FORCE_NO_OPAQUE, so shadow rays need no gl_RayFlagsNoOpaqueEXT to run its any-hit
+	// (and opaque surfaces run none). Its transparent-TLAS copy keeps the opaque flag.
+	instances.flags.push_back(p_transparent ? ((flags & ~uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT)) |
+			uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_NO_OPAQUE_BIT)) : flags);
 	instances.masks.push_back(p_key.tlas_mask);
 	if (p_transparent && (p_key.tlas_mask & RT_MASK_TRANSPARENT) != 0) {
 		rt.tlas_transparent_instances.push_copy(instances, instances.blass.size() - 1, RT_MASK_TRANSPARENT);
+		rt.tlas_transparent_instances.flags[rt.tlas_transparent_instances.flags.size() - 1] = flags;
 	}
 	return facing.geometry_flags | _self_shadowing_flag(p_key.tlas_mask);
 }
