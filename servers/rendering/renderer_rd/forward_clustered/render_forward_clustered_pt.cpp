@@ -691,6 +691,11 @@ bool RenderForwardClusteredPT::_setup_rt() {
 			rt_defines += "\n#define RT_DEBUG_OPAQUE " + itos(debug_opaque) + "u\n";
 			WARN_PRINT("GODOT_RT_DEBUG_OPAQUE=" + itos(debug_opaque) + ": path tracer rays forced opaque (measurement only).");
 		}
+		// Comparison: GODOT_RT_SHADOW_NO_OPAQUE=1 traces every shadow ray with gl_RayFlagsNoOpaqueEXT, as before patch 0019.
+		if (OS::get_singleton()->get_environment("GODOT_RT_SHADOW_NO_OPAQUE").to_int() != 0) {
+			rt_defines += "\n#define RT_SHADOW_FORCE_NO_OPAQUE\n";
+			WARN_PRINT("GODOT_RT_SHADOW_NO_OPAQUE=1: shadow rays run the any-hit on opaque surfaces (comparison only).");
+		}
 		// Measurement only: GODOT_RT_DEBUG_HULL: 1 shadow hulls traced without culling back faces, 2 the hull pass skipped.
 		const int debug_hull = OS::get_singleton()->get_environment("GODOT_RT_DEBUG_HULL").to_int() & 3;
 		if (debug_hull != 0) {

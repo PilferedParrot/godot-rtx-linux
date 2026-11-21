@@ -47,7 +47,16 @@ layout(constant_id = 0) const uint RT_FLAGS = 0u;
 #define RT_DEBUG_OPAQUE 0u
 #endif
 #define RT_PATH_RAY_FLAGS(p_bounce) (RT_RAY_FLAGS | ((((p_bounce) == 0u ? ((RT_DEBUG_OPAQUE) & 1u) : ((RT_DEBUG_OPAQUE) & 4u)) != 0u) ? gl_RayFlagsOpaqueEXT : 0u))
-#define RT_SHADOW_OPACITY_FLAG ((((RT_DEBUG_OPAQUE) & 2u) != 0u) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoOpaqueEXT)
+// Shadow rays leave each instance's own opacity alone (patch 0019): opaque surfaces (terrain, road, trunks) run no
+// any-hit; blend-mode transparents are FORCE_NO_OPAQUE in the main TLAS (their transparent-TLAS copy stays
+// FORCE_OPAQUE for the camera's peel), so their any-hit still tints or passes the ray. GODOT_RT_SHADOW_NO_OPAQUE=1
+// (RT_SHADOW_FORCE_NO_OPAQUE) restores the old gl_RayFlagsNoOpaqueEXT on every shadow ray, for comparison.
+#ifdef RT_SHADOW_FORCE_NO_OPAQUE
+#define RT_SHADOW_OPACITY_BASE gl_RayFlagsNoOpaqueEXT
+#else
+#define RT_SHADOW_OPACITY_BASE gl_RayFlagsNoneEXT
+#endif
+#define RT_SHADOW_OPACITY_FLAG ((((RT_DEBUG_OPAQUE) & 2u) != 0u) ? gl_RayFlagsOpaqueEXT : RT_SHADOW_OPACITY_BASE)
 
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
 	SceneData data;
