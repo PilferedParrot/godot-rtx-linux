@@ -685,8 +685,8 @@ bool RenderForwardClusteredPT::_setup_rt() {
 		if (is_using_radiance_octmap_array()) {
 			rt_defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
 		}
-		// Measurement only: GODOT_RT_DEBUG_OPAQUE bit 0 makes camera and bounce rays opaque, bit 1 shadow rays.
-		const int debug_opaque = OS::get_singleton()->get_environment("GODOT_RT_DEBUG_OPAQUE").to_int() & 3;
+		// Measurement only: GODOT_RT_DEBUG_OPAQUE: 1 camera rays opaque, 2 shadow rays, 4 bounce rays.
+		const int debug_opaque = OS::get_singleton()->get_environment("GODOT_RT_DEBUG_OPAQUE").to_int() & 7;
 		if (debug_opaque != 0) {
 			rt_defines += "\n#define RT_DEBUG_OPAQUE " + itos(debug_opaque) + "u\n";
 			WARN_PRINT("GODOT_RT_DEBUG_OPAQUE=" + itos(debug_opaque) + ": path tracer rays forced opaque (measurement only).");

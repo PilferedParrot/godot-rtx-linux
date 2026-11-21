@@ -34,12 +34,13 @@ layout(constant_id = 0) const uint RT_FLAGS = 0u;
 // Cull back faces by default; double-sided instances override via CULL_DISABLE flag.
 #define RT_RAY_FLAGS gl_RayFlagsCullBackFacingTrianglesEXT
 
-// Measurement only: GODOT_RT_DEBUG_OPAQUE (read once at start-up) defines RT_DEBUG_OPAQUE. Bit 0 traces camera and
-// bounce rays as opaque, bit 1 shadow rays: no any-hit runs on them, every card is solid. Unset, both are as before.
+// Measurement only: GODOT_RT_DEBUG_OPAQUE (read once at start-up) defines RT_DEBUG_OPAQUE, a mask of the rays traced
+// as opaque (no any-hit runs on them, every card is solid): 1 camera rays, 2 shadow rays, 4 bounce rays (every path
+// segment after the first hit, specular and diffuse alike). Unset, every ray is as before.
 #ifndef RT_DEBUG_OPAQUE
 #define RT_DEBUG_OPAQUE 0u
 #endif
-#define RT_PATH_RAY_FLAGS (RT_RAY_FLAGS | ((((RT_DEBUG_OPAQUE) & 1u) != 0u) ? gl_RayFlagsOpaqueEXT : 0u))
+#define RT_PATH_RAY_FLAGS(p_bounce) (RT_RAY_FLAGS | ((((p_bounce) == 0u ? ((RT_DEBUG_OPAQUE) & 1u) : ((RT_DEBUG_OPAQUE) & 4u)) != 0u) ? gl_RayFlagsOpaqueEXT : 0u))
 #define RT_SHADOW_OPACITY_FLAG ((((RT_DEBUG_OPAQUE) & 2u) != 0u) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoOpaqueEXT)
 
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
