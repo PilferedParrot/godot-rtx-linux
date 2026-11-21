@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -683,6 +684,12 @@ bool RenderForwardClusteredPT::_setup_rt() {
 		rt_defines += "\n#define RT_PARAM_COUNT " + itos(SceneShaderRaytracing::RT_PARAM_COUNT) + "\n";
 		if (is_using_radiance_octmap_array()) {
 			rt_defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
+		}
+		// Measurement only: GODOT_RT_DEBUG_OPAQUE bit 0 makes camera and bounce rays opaque, bit 1 shadow rays.
+		const int debug_opaque = OS::get_singleton()->get_environment("GODOT_RT_DEBUG_OPAQUE").to_int() & 3;
+		if (debug_opaque != 0) {
+			rt_defines += "\n#define RT_DEBUG_OPAQUE " + itos(debug_opaque) + "u\n";
+			WARN_PRINT("GODOT_RT_DEBUG_OPAQUE=" + itos(debug_opaque) + ": path tracer rays forced opaque (measurement only).");
 		}
 		raytracing->shader->init(rt_defines);
 	}
