@@ -29,6 +29,11 @@ bool ray_query_alpha_test(uint geometry_idx, uint primitive_id, vec2 candidate_b
 	return ray_query_alpha(geometry_idx, primitive_id, candidate_bary) >= 0.5;
 }
 
+// The volumetric fog includes this file without raytracing_common_inc.glsl: its shadow rays stay as they were.
+#ifndef RT_SHADOW_OPACITY_FLAG
+#define RT_SHADOW_OPACITY_FLAG gl_RayFlagsNoOpaqueEXT
+#endif
+
 // Colored transmittance along the ray, 0 when an opaque caster is hit. Transparent casters tint the light
 // stochastically by coverage, so all candidates must be visited (no opaque traversal flags).
 vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, inout uint rng_state) {
@@ -36,7 +41,7 @@ vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, fl
 	rayQueryEXT shadow_rq;
 	// Bit 8 of mask (RT_SHADOW_CULL_BACK_BIT, raytracing_data_inc.glsl): cull back faces.
 	uint cull_flags = (mask & 0x100u) != 0u ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
-	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsNoOpaqueEXT | cull_flags, mask & 0xFFu, origin, t_min, direction, t_max);
+	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_FLAG | cull_flags, mask & 0xFFu, origin, t_min, direction, t_max);
 
 	while (rayQueryProceedEXT(shadow_rq)) {
 		if (rayQueryGetIntersectionTypeEXT(shadow_rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
