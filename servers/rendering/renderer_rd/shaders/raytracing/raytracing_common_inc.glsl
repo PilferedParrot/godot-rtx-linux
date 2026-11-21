@@ -106,7 +106,9 @@ layout(set = 0, binding = 12, r16f) uniform image2D dlss_rr_specular_hit_dist;
 // Samplers occupy 16-27 (see raytracing_samplers_inc.glsl); velocity sits at
 // the first free slot past them so we do not collide with either.
 layout(set = 0, binding = 28, rg16f) uniform image2D rt_velocity_image;
-layout(set = 0, binding = 15, r32f) uniform image2D rt_depth_image;
+// Coherent: the raygen reads back what the hit and miss shaders of its own trace wrote (rt_write_guide_depth()), and
+// the Vulkan memory model only makes a callee's stores visible to its caller through coherent memory.
+layout(set = 0, binding = 15, r32f) uniform coherent image2D rt_depth_image;
 
 #endif // !RT_STAGE_ANY_HIT
 
