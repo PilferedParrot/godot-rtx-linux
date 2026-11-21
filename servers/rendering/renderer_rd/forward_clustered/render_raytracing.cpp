@@ -1694,6 +1694,10 @@ RTPlanContext RenderRaytracing::_make_plan_context(const RenderDataRD *p_render_
 		ctx.view_stamps.camera = _rt_hash_bytes(camera, sizeof(camera));
 		ctx.camera_visible_layers = scene_data->camera_visible_layers;
 	}
+	const int32_t camera_only_layer = GLOBAL_GET_CACHED(int32_t, "rendering/pathtracing/lanes/camera_only_layer");
+	const int32_t secondary_only_layer = GLOBAL_GET_CACHED(int32_t, "rendering/pathtracing/lanes/secondary_only_layer");
+	ctx.camera_only_layers = (camera_only_layer >= 1 && camera_only_layer <= 20) ? (1u << (camera_only_layer - 1)) : 0u;
+	ctx.secondary_only_layers = (secondary_only_layer >= 1 && secondary_only_layer <= 20) ? (1u << (secondary_only_layer - 1)) : 0u;
 	ctx.rt_flags = p_rt_flags;
 	ctx.capture_mode = read_capture_mode();
 	ctx.allow_mutation = true;
@@ -4027,7 +4031,7 @@ static uint32_t _rt_surface_mat_flags(const SceneShaderForwardClustered::ShaderD
 		if (sd->fog_disabled) {
 			flags |= RT_MAT_FLAG_FOG_DISABLED;
 		}
-		if (sd->rt && sd->rt->closed_shadow) {
+		if (sd->rt && sd->rt->closed_shadow) { // as patch 0016 shipped (sd->rt_closed_shadow() would also read shaders without RT-only code)
 			flags |= RT_MAT_FLAG_CLOSED_SHADOW;
 		}
 	}
@@ -4126,17 +4130,25 @@ private:
 	using SurfaceCache = RenderForwardClustered::GeometryInstanceSurfaceDataCache;
 	using ShaderData = SceneShaderForwardClustered::ShaderData;
 
-	// TLAS masks of one instance: the camera lane plus its shadow-caster groups.
+	// TLAS masks of one instance: the camera and bounce lanes plus its shadow-caster groups.
 	struct InstanceMasks {
 		bool camera_visible = false;
 		uint8_t opaque = 0;
 		uint8_t shadow = 0;
 
-		// Transparent surfaces use the transparent camera lane.
-		uint8_t for_surface(bool p_transparent) const {
-			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
+		// Transparent surfaces use the transparent camera lane. An opaque surface whose material has
+		// render_mode rt_shadow_hull casts its shadow in the hull lane instead of the caster groups.
+		uint8_t for_surface(bool p_transparent, bool p_shadow_hull = false) const {
+			if (p_transparent) {
+				return uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow);
+			}
+			if (p_shadow_hull && shadow != 0) {
+				return uint8_t((opaque & ~shadow) | RT_HULL_SHADOW_BIT);
+			}
+			return opaque;
 		}
 	};
+	static bool _is_shadow_hull(const ShaderData *p_shader) { return p_shader && p_shader->rt_shadow_hull(); }
 
 	// How gather_instances treats an instance of rt_instances.
 	enum InstanceKind : uint8_t {
@@ -4483,8 +4495,14 @@ void RTTlasBuilder::_register_shadow_groups() {
 
 RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_inst) const {
 	InstanceMasks masks;
-	masks.camera_visible = (p_inst.layer_mask & ctx.camera_visible_layers) != 0 && !p_inst.rt_shadows_only;
-	masks.opaque = masks.camera_visible ? uint8_t(RT_VIS_BIT) : uint8_t(0);
+	// Camera lane: drawn, and not on the secondary-only layer. Bounce lane: drawn and not on the camera-only layer;
+	// a SHADOWS_ONLY instance only on the secondary-only layer (a stand-in that light sees but the camera does not).
+	const bool drawn = (p_inst.layer_mask & ctx.camera_visible_layers) != 0;
+	const bool secondary_only = (p_inst.layer_mask & ctx.secondary_only_layers) != 0;
+	const bool camera_only = (p_inst.layer_mask & ctx.camera_only_layers) != 0;
+	masks.camera_visible = drawn && !p_inst.rt_shadows_only && !secondary_only;
+	const bool bounce_visible = drawn && !camera_only && (!p_inst.rt_shadows_only || secondary_only);
+	masks.opaque = uint8_t((masks.camera_visible ? RT_VIS_BIT : 0) | (bounce_visible ? RT_BOUNCE_BIT : 0));
 	if (_casts_self_shadow(p_inst)) {
 		masks.shadow = state->shadow_groups.self_shadow_bits_for_layers(p_inst.layer_mask);
 	} else if (p_inst.rt_shadow_caster) {
@@ -4578,7 +4596,7 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	for (const SurfaceCache *mm_surf = p_inst.surface_caches; mm_surf; mm_surf = mm_surf->next, surface_ordinal++) {
 		const ShaderData::RTBlendClass blend_class = _blend_class(mm_surf->shader, _instance_alpha(p_inst));
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = p_masks.for_surface(transparent);
+		const uint8_t tlas_mask = p_masks.for_surface(transparent, _is_shadow_hull(mm_surf->shader));
 		if (tlas_mask == 0 || !mm_surf->rt_base_pass) {
 			continue;
 		}
@@ -4714,7 +4732,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		}
 		const ShaderData::RTBlendClass blend_class = _blend_class(surf->shader, instance_alpha);
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = masks.for_surface(transparent);
+		const uint8_t tlas_mask = masks.for_surface(transparent, _is_shadow_hull(surf->shader));
 		if (tlas_mask == 0) {
 			continue;
 		}

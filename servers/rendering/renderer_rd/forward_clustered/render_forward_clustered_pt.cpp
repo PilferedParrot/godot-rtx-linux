@@ -691,6 +691,12 @@ bool RenderForwardClusteredPT::_setup_rt() {
 			rt_defines += "\n#define RT_DEBUG_OPAQUE " + itos(debug_opaque) + "u\n";
 			WARN_PRINT("GODOT_RT_DEBUG_OPAQUE=" + itos(debug_opaque) + ": path tracer rays forced opaque (measurement only).");
 		}
+		// Measurement only: GODOT_RT_DEBUG_HULL: 1 shadow hulls traced without culling back faces, 2 the hull pass skipped.
+		const int debug_hull = OS::get_singleton()->get_environment("GODOT_RT_DEBUG_HULL").to_int() & 3;
+		if (debug_hull != 0) {
+			rt_defines += "\n#define RT_DEBUG_HULL " + itos(debug_hull) + "u\n";
+			WARN_PRINT("GODOT_RT_DEBUG_HULL=" + itos(debug_hull) + ": shadow hull pass changed (measurement only).");
+		}
 		raytracing->shader->init(rt_defines);
 	}
 

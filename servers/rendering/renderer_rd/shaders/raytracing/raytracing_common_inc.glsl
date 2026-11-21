@@ -12,11 +12,17 @@ layout(constant_id = 0) const uint RT_FLAGS = 0u;
 #define RT_FLAG_DEPTH_COMPOSITE_ENABLED (1u << 5)
 #define RT_FLAG_VOLUMETRIC_FOG_ENABLED (1u << 7)
 
-// Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
-// lane, bits 2-7 = shadow-caster groups.
+// Unified TLAS masks (render_raytracing.h): bit 0 = opaque camera lane (camera rays and singular reflection paths),
+// bit 1 = transparent camera lane, bits 2-5 = shadow-caster groups, bit 6 = shadow hulls (render_mode rt_shadow_hull,
+// traced by shadow rays in a pass of their own), bit 7 = bounce lane (diffuse and rough path segments).
 #define RT_VIS_MASK 0x01u
 #define RT_TMASK_TRANSPARENT 0x02u
-#define RT_SHADOW_GROUPS_MASK 0xFCu
+#define RT_SHADOW_GROUPS_MASK 0x3Cu
+#define RT_HULL_SHADOW_MASK 0x40u
+#define RT_BOUNCE_MASK 0x80u
+// The lane a path segment traces: singular paths (the camera ray and mirror-like reflections) the camera lane,
+// every segment after a diffuse or rough scatter the bounce lane.
+#define RT_PATH_RAY_MASK(p_flags_entry) (is_singular_path(p_flags_entry) ? RT_VIS_MASK : RT_BOUNCE_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 #define RT_SAMPLE_MODE_SHIFT 26u

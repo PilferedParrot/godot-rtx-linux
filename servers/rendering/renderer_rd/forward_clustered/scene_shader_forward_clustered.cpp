@@ -76,6 +76,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	wireframe = false;
 
 	unshaded = false;
+	raster_rt_closed_shadow = false;
+	raster_rt_shadow_hull = false;
 	fog_disabled = false;
 	uses_vertex = false;
 	uses_position = false;
@@ -140,6 +142,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	actions.render_mode_flags["unshaded"] = &unshaded;
 	actions.render_mode_flags["fog_disabled"] = &fog_disabled;
+	// Path tracer modes read here too: a shader with no RT-only code gets no RTClassification (set_code_rt).
+	actions.render_mode_flags["rt_closed_shadow"] = &raster_rt_closed_shadow;
+	actions.render_mode_flags["rt_shadow_hull"] = &raster_rt_shadow_hull;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;
@@ -324,6 +329,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	bool local_rt_force_opaque = false;
 	bool local_rt_force_transparent = false;
 	bool local_rt_closed_shadow = false;
+	bool local_rt_shadow_hull = false;
 
 	ShaderCompiler::IdentifierActions actions;
 	actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
@@ -341,6 +347,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	actions.render_mode_flags["rt_force_opaque"] = &local_rt_force_opaque;
 	actions.render_mode_flags["rt_force_transparent"] = &local_rt_force_transparent;
 	actions.render_mode_flags["rt_closed_shadow"] = &local_rt_closed_shadow;
+	actions.render_mode_flags["rt_shadow_hull"] = &local_rt_shadow_hull;
 
 	actions.render_mode_values["alpha_to_coverage"] = Pair<int *, int>(&alpha_antialiasing_modei, ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
 	actions.render_mode_values["alpha_to_coverage_and_one"] = Pair<int *, int>(&alpha_antialiasing_modei, ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE);
@@ -415,6 +422,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	rt->force_opaque = local_rt_force_opaque;
 	rt->force_transparent = local_rt_force_transparent;
 	rt->closed_shadow = local_rt_closed_shadow;
+	rt->shadow_hull = local_rt_shadow_hull;
 
 	rt->uses_screen_texture = rt_gen_code.uses_screen_texture;
 	rt->uses_depth_texture = rt_gen_code.uses_depth_texture || local_uses_scene_depth;

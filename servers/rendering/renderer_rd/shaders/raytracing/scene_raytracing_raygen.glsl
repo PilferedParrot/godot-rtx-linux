@@ -177,11 +177,11 @@ void main() {
 
 #ifdef USE_SER
 			hitObjectNV hitObject;
-			hitObjectTraceRayNV(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+			hitObjectTraceRayNV(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
 			reorderThreadNV(hitObject);
 			hitObjectExecuteShaderNV(hitObject, 0);
 #else
-			traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+			traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
 #endif
 
 			ps = path_unpack(payload);

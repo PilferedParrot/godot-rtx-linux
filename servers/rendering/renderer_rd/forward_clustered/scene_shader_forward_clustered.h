@@ -286,6 +286,10 @@ public:
 
 		bool unshaded = false;
 		bool fog_disabled = false;
+		bool raster_rt_closed_shadow = false; // render_mode rt_closed_shadow, read by set_code (rt->closed_shadow when rt is set)
+		bool raster_rt_shadow_hull = false; // render_mode rt_shadow_hull, likewise
+		bool rt_closed_shadow() const { return rt ? rt->closed_shadow : raster_rt_closed_shadow; }
+		bool rt_shadow_hull() const { return rt ? rt->shadow_hull : raster_rt_shadow_hull; }
 		DiffuseMode diffuse_mode = DIFFUSE_LAMBERT;
 		SpecularMode specular_mode = SPECULAR_SCHLICK_GGX;
 		bool uses_vertex = false;
@@ -334,6 +338,7 @@ public:
 			bool force_opaque = false; // render_mode rt_force_opaque
 			bool force_transparent = false; // render_mode rt_force_transparent
 			bool closed_shadow = false; // render_mode rt_closed_shadow: shadow rays leaving this surface skip back faces
+			bool shadow_hull = false; // render_mode rt_shadow_hull: shadow rays see this opaque surface in the hull lane, back faces culled
 		};
 		RTClassification *rt = nullptr;
 
