@@ -2642,6 +2642,14 @@ static void pack_uniform(const ShaderLanguage::ShaderNode::Uniform &u, const Var
 				fv[0] = _def_real(u, 0);
 				fv[1] = _def_real(u, 1);
 				fv[2] = _def_real(u, 2);
+				if (u.hint == SL::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
+					// The shader's own default is sRGB-encoded too: decode it as the raster material buffer does
+					// (MaterialStorage::MaterialData::update_uniform_buffer), or an unset source_color reads too bright.
+					Color c = Color(fv[0], fv[1], fv[2]).srgb_to_linear();
+					fv[0] = c.r;
+					fv[1] = c.g;
+					fv[2] = c.b;
+				}
 			}
 			memcpy(dst, fv, 12);
 		} break;
@@ -2665,6 +2673,12 @@ static void pack_uniform(const ShaderLanguage::ShaderNode::Uniform &u, const Var
 			} else {
 				for (int i = 0; i < 4; i++) {
 					fv[i] = _def_real(u, i);
+				}
+				if (u.hint == SL::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
+					Color c = Color(fv[0], fv[1], fv[2], fv[3]).srgb_to_linear();      // as for vec3 above; alpha stays
+					fv[0] = c.r;
+					fv[1] = c.g;
+					fv[2] = c.b;
 				}
 			}
 			memcpy(dst, fv, 16);
