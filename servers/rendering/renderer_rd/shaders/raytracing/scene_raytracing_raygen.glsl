@@ -667,8 +667,10 @@ void main() {
 	vec3 rt_bitangent = h.bitangent;
 	bool rt_front_face = h.is_front_face;
 
-	// Screen-space derivatives for fragment code that takes them, on the first layer of primary rays only
-	// (bounces integrate over far wider footprints; their textures stay at the finest mip).
+	// Screen-space derivatives for fragment code that takes them, on the first layer of primary rays, for every
+	// sample (all samples of a pixel share its primary ray, so its footprint; before 0032 only sample 0 had them and
+	// the rest read the finest mip, which at several samples per pixel left single bright texels in the average).
+	// Bounces integrate over far wider footprints; their textures stay at the finest mip.
 #define RT_HIT_DIFFERENTIALS
 	int rt_first_pass = 2;
 	vec3 rt_dpdx = vec3(0.0);
@@ -678,8 +680,7 @@ void main() {
 	vec2 rt_duv2dx = vec2(0.0);
 	vec2 rt_duv2dy = vec2(0.0);
 #ifdef RT_USES_DERIVATIVES
-	if (get_total_bounces(payload.packed_bounces_flags) == 0u && is_sample_zero(payload.packed_bounces_flags) &&
-			(payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
+	if (get_total_bounces(payload.packed_bounces_flags) == 0u && (payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
 		GeometryData rt_diff_geom = geometries[rt_geometry_idx];
 		vec3 rt_dbx, rt_dby;
 		if (rt_primary_hit_differentials(rt_diff_geom, attribs, rt_hit_pos, rt_dpdx, rt_dpdy, rt_dbx, rt_dby)) {
@@ -747,6 +748,19 @@ void main() {
 	// HG0: StandardMaterial3D evaluation.
 	MaterialData mat = rt_entry_material(h.geometry_idx);
 	MaterialUV muv = material_uv_from_world(mat, geometries[h.geometry_idx], h.uv, h.hit_pos, h.geometry_normal);
+	// Texture footprint of the camera ray (0032): the neighbour pixels' rays met on the hit triangle's plane (ray
+	// differentials, Igehy 1999) give the UV and position steps across one pixel, so textures are read at the level the
+	// raster's quad derivatives would pick. Bounces keep the finest level.
+	if (get_total_bounces(payload.packed_bounces_flags) == 0u && (payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
+		GeometryData diff_geom = geometries[h.geometry_idx];
+		vec3 dpdx, dpdy, dbx, dby;
+		if (rt_primary_hit_differentials(diff_geom, attribs, h.hit_pos, dpdx, dpdy, dbx, dby)) {
+			uint di0, di1, di2;
+			get_triangle_indices(diff_geom, di0, di1, di2);
+			material_uv_set_footprint(muv, material_uv1_channel(mat), fetch_uv(diff_geom, di0, di1, di2, dbx),
+					fetch_uv(diff_geom, di0, di1, di2, dby), dpdx, dpdy);
+		}
+	}
 
 	// Triplanar mapping derives its own tangent frame from the blend normal.
 	if (muv.triplanar) {

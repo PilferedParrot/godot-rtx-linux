@@ -53,6 +53,15 @@ vec4 sample_material_texture(uint p_texture, vec2 uv, uint mat_flags) {
 	return sample_bindless_texture(tex_idx, uv);
 }
 
+// The same with the footprint's UV steps across one pixel (0032); zero steps read the finest level, as before.
+vec4 sample_material_texture_grad(uint p_texture, vec2 uv, vec2 dx, vec2 dy, uint mat_flags) {
+	uint tex_idx = rt_texture_index(p_texture);
+	if ((mat_flags & RT_MAT_FLAG_POINT_FILTER) != 0u) {
+		return textureGrad(sampler2D(bindless_textures[nonuniformEXT(tex_idx)], SAMPLER_NEAREST_REPEAT), uv, dx, dy);
+	}
+	return textureGrad(sampler2D(bindless_textures[nonuniformEXT(tex_idx)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, dx, dy);
+}
+
 // ============================================================================
 // UV ADDRESSING (plain UV1/UV2 or triplanar)
 // ============================================================================
@@ -67,6 +76,12 @@ struct MaterialUV {
 	vec3 blend_normal; // Normal the weights came from, in the mapping space.
 	bool triplanar;
 	bool object_space; // Triplanar mapping runs in model space, not world space.
+	// Footprint of one pixel (0032): steps of uv and of triplanar_pos to the next pixel right (x) and down (y);
+	// zero where unknown (bounces, shadow and any-hit), which reads the finest texture level.
+	vec2 duvdx;
+	vec2 duvdy;
+	vec3 dposdx;
+	vec3 dposdy;
 };
 
 // Addressing parameters of one BaseMaterial3D UV channel.
@@ -111,6 +126,10 @@ MaterialUV material_uv_compute(MaterialUVChannel ch, vec2 mesh_uv,
 	muv.blend_normal = world_normal;
 	muv.triplanar = ch.triplanar;
 	muv.object_space = ch.object_space;
+	muv.duvdx = vec2(0.0);
+	muv.duvdy = vec2(0.0);
+	muv.dposdx = vec3(0.0);
+	muv.dposdy = vec3(0.0);
 
 	if (muv.triplanar) {
 		vec3 pos = muv.object_space ? object_pos : world_pos;
@@ -146,17 +165,32 @@ MaterialUV material_uv_from_world(MaterialData mat, GeometryData geom, vec2 mesh
 	return material_uv_channel_from_world(material_uv1_channel(mat), mesh_uv, world_pos, world_normal);
 }
 
+// The pixel footprint for a hit (0032): mesh UV steps and world position steps across one pixel, carried through the
+// channel's scale (and, for triplanar, its mapping space and axis flip) as material_uv_compute carries the point.
+void material_uv_set_footprint(inout MaterialUV muv, MaterialUVChannel ch, vec2 mesh_duvdx, vec2 mesh_duvdy,
+		vec3 world_dpdx, vec3 world_dpdy) {
+	muv.duvdx = mesh_duvdx * ch.scale.xy;
+	muv.duvdy = mesh_duvdy * ch.scale.xy;
+	if (muv.triplanar) {
+		mat3 to_space = muv.object_space ? mat3(gl_WorldToObjectEXT) : mat3(1.0);
+		muv.dposdx = (to_space * world_dpdx) * ch.scale * vec3(1.0, -1.0, 1.0);
+		muv.dposdy = (to_space * world_dpdy) * ch.scale * vec3(1.0, -1.0, 1.0);
+	}
+}
+
 // Sample a material texture through the resolved addressing.
 vec4 material_uv_sample(uint tex_idx, MaterialUV muv, uint mat_flags) {
 	if (!muv.triplanar) {
-		return sample_material_texture(tex_idx, muv.uv, mat_flags);
+		return sample_material_texture_grad(tex_idx, muv.uv, muv.duvdx, muv.duvdy, mat_flags);
 	}
 
 	vec3 p = muv.triplanar_pos;
 	vec3 w = muv.triplanar_weight;
-	vec4 samp = sample_material_texture(tex_idx, p.xy, mat_flags) * w.z;
-	samp += sample_material_texture(tex_idx, p.xz, mat_flags) * w.y;
-	samp += sample_material_texture(tex_idx, p.zy * vec2(-1.0, 1.0), mat_flags) * w.x;
+	vec3 dx = muv.dposdx;
+	vec3 dy = muv.dposdy;
+	vec4 samp = sample_material_texture_grad(tex_idx, p.xy, dx.xy, dy.xy, mat_flags) * w.z;
+	samp += sample_material_texture_grad(tex_idx, p.xz, dx.xz, dy.xz, mat_flags) * w.y;
+	samp += sample_material_texture_grad(tex_idx, p.zy * vec2(-1.0, 1.0), dx.zy * vec2(-1.0, 1.0), dy.zy * vec2(-1.0, 1.0), mat_flags) * w.x;
 	return samp;
 }
 
