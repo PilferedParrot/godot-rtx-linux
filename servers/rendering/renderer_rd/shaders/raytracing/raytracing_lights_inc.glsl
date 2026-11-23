@@ -406,6 +406,34 @@ bool lights_select(vec3 hit_pos, uint first, uint count, uint instance_layers, i
 	return true;
 }
 
+// Leaf transmission (0033, rendering/pathtracing/leaf_transmission): a surface whose BACKLIGHT is not black is a thin
+// diffuse sheet, BACKLIGHT its diffuse transmittance T (a fraction, not a multiple of ALBEDO): light from behind the
+// shading normal reaches the viewer's side as T |N.L| / pi, and its shadow ray leaves from the back of the sheet.
+// Without the switch BACKLIGHT keeps the rasterizer's meaning, and the shadow ray toward a light behind the sheet
+// leaves from the front, so the sheet itself stops it. shade_local_surface sets these per hit.
+bool rt_transmit_active = false;
+vec3 rt_transmit_origin = vec3(0.0);
+
+void rt_eval_light_brdf(vec3 N, vec3 L, vec3 V, MaterialProperties material, out vec3 r_diffuse, out vec3 r_specular) {
+	if (rt_transmit_active) {
+		float nl = dot(N, L);
+		if (nl < 0.0) {
+			r_diffuse = material.backlight * (-nl * ONE_OVER_PI);
+			r_specular = vec3(0.0);
+			return;
+		}
+		MaterialProperties front = material;
+		front.backlight = vec3(0.0);
+		evalCombinedBRDFSeparate(N, L, V, front, r_diffuse, r_specular);
+		return;
+	}
+	evalCombinedBRDFSeparate(N, L, V, material, r_diffuse, r_specular);
+}
+
+vec3 rt_light_shadow_origin(vec3 hit_pos, vec3 N, vec3 L) {
+	return (rt_transmit_active && dot(N, L) < 0.0) ? rt_transmit_origin : hit_pos;
+}
+
 // Unweighted contribution of one omni or spot light, one shadow ray.
 vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
 		inout uint rng_state, bool is_indirect_bounce, uint p_receiver_shadow_mask) {
@@ -454,11 +482,11 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		return vec3(0.0);
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
+	vec3 shadow_transmittance = lights_shadow_transmittance(light, rt_light_shadow_origin(hit_pos, N, L), L, shadow_dist, p_receiver_shadow_mask, rng_state);
 
 	// Evaluate BRDF (diffuse incl. backlight, specular separately for specular_amount control).
 	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	rt_eval_light_brdf(N, L, V, material, brdf_diffuse, brdf_specular);
 
 	// Distance attenuation.
 	LightSample ls_atten;
@@ -485,10 +513,10 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 		return vec3(0.0);
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, ls.max_distance, p_receiver_shadow_mask, rng_state);
+	vec3 shadow_transmittance = lights_shadow_transmittance(light, rt_light_shadow_origin(hit_pos, N, L), L, ls.max_distance, p_receiver_shadow_mask, rng_state);
 
 	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	rt_eval_light_brdf(N, L, V, material, brdf_diffuse, brdf_specular);
 
 	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
 	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;

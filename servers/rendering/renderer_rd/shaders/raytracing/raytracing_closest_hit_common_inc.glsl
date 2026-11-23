@@ -620,6 +620,11 @@ vec3 ambient_approx(vec3 N, vec3 V, MaterialResult m, MaterialProperties materia
 	return baseColorToDiffuseReflectance(material.baseColor, material.metalness) * ambient + specular;
 }
 
+// Leaf transmission (0033): BACKLIGHT read as a diffuse transmittance, see rt_eval_light_brdf.
+bool rt_leaf_transmits(MaterialResult m) {
+	return get_rt_param(RT_PARAM_LEAF_TRANSMISSION) > 0.5 && any(greaterThan(m.backlight, vec3(0.0)));
+}
+
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
 vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
@@ -630,6 +635,8 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
 	vec3 hit_pos_offset = offset_ray_origin(h.hit_pos, h.geometry_normal);
+	rt_transmit_active = rt_leaf_transmits(m);
+	rt_transmit_origin = offset_ray_origin(h.hit_pos, -h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
 	if (RT_GET_MAX_BOUNCES() == 0u) {
@@ -659,6 +666,26 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	vec3 diffuse_reflectance = baseColorToDiffuseReflectance(material.baseColor, material.metalness);
 	float specular_lum = luminance(specular_f0);
 	float diffuse_lum = luminance(diffuse_reflectance);
+
+	// Leaf transmission (0033): the path crosses the sheet with probability T / (T + R) (luminances), into a cosine lobe
+	// about the back of the sheet, weight T / p; else it reflects as before, weight divided by 1 - p.
+	if (rt_leaf_transmits(m)) {
+		float t_lum = luminance(m.backlight);
+		float p_t = clamp(t_lum / max(t_lum + diffuse_lum + specular_lum, 1e-6), 0.0, 0.95);
+		if (rand(ps.rng_state) < p_t) {
+			vec3 back = -N;
+			vec3 dir = normalize(rotatePoint(getRotationFromZAxis(back), sampleHemisphere(rand2(ps.rng_state))));
+			if (dot(dir, h.geometry_normal) >= 0.0) {
+				return false; // The shading normal leans the lobe through the front of the sheet.
+			}
+			ps.throughput *= m.backlight / p_t;
+			ps.packed_bounces_flags = inc_diffuse_bounce(ps.packed_bounces_flags) | LAST_BOUNCE_DIFFUSE_FLAG | NON_SINGULAR_PATH_FLAG;
+			ps.offset_normal = -h.geometry_normal;
+			ps.next_ray_dir = dir;
+			return true;
+		}
+		ps.throughput /= (1.0 - p_t);
+	}
 
 	int brdf_type;
 	if (diffuse_lum < 0.0001) {
