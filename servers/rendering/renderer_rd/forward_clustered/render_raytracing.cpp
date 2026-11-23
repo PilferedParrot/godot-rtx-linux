@@ -5941,6 +5941,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LEAF_TRANSMISSION] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/leaf_transmission") ? 1.0f : 0.0f;
 
 		// Upload light buffer.
 		{

@@ -3907,6 +3907,8 @@ void RenderingServer::init() {
 	// SHADOWS_ONLY casting, a stand-in only light sees).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/lanes/camera_only_layer", PROPERTY_HINT_RANGE, "0,20,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/lanes/secondary_only_layer", PROPERTY_HINT_RANGE, "0,20,1"), 0);
+	// A surface whose BACKLIGHT is not black is a thin sheet that transmits diffusely, BACKLIGHT its transmittance (0033).
+	GLOBAL_DEF("rendering/pathtracing/leaf_transmission", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);

@@ -42,6 +42,8 @@
 #define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (0 = none)
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 23 // rt_params[5].w - mipmap bias of the material samplers (ray cones only)
+#define RT_PARAM_LEAF_TRANSMISSION 24 // rt_params[6].x - 1: BACKLIGHT is a diffuse transmittance (rendering/pathtracing/leaf_transmission)
+
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29
