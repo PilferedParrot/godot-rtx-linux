@@ -498,6 +498,23 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			context->failed = true;
 			ERR_FAIL_MSG("DLSS (NGX): could not allocate parameters.");
 		}
+		// Render presets: SDK 310.9.16's defaults are K (transformer) for DLAA, Quality and Balanced, M for Performance
+		// and L for Ultra Performance. On the RTX 5070 Ti under Linux, M and L report success and write a flat, black
+		// picture (stage B9: internal/output 0.5 and 0.333 black at every output size; 0.58 and 0.667 fine). So every
+		// mode asks for K. GODOT_DLSS_PRESET=<n> (NVSDK_NGX_DLSS_Hint_Render_Preset value, 0 = the SDK's default) overrides.
+		{
+			unsigned int preset = NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+			const String env = OS::get_singleton()->get_environment("GODOT_DLSS_PRESET");
+			if (!env.is_empty()) {
+				preset = (unsigned int)env.to_int();
+			}
+			NVSDK_NGX_Parameter_SetUI(context->params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, preset);
+			NVSDK_NGX_Parameter_SetUI(context->params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, preset);
+			NVSDK_NGX_Parameter_SetUI(context->params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, preset);
+			NVSDK_NGX_Parameter_SetUI(context->params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, preset);
+			NVSDK_NGX_Parameter_SetUI(context->params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, preset);
+			print_verbose(vformat("DLSS (NGX): super resolution render preset %d for every quality mode.", preset));
+		}
 		NVSDK_NGX_DLSS_Create_Params create = {};
 		create.Feature.InWidth = context->internal_size.width;
 		create.Feature.InHeight = context->internal_size.height;
