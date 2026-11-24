@@ -313,6 +313,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 			to_dispose.driver_id = p_acceleration_structure->scratch_buffer;
 			DEV_ASSERT(scratch_buffer_size <= UINT32_MAX);
 			to_dispose.size = scratch_buffer_size;
+			to_dispose.memory_kind = MEMORY_KIND_AS_SCRATCH;
 			frames[frame].buffers_to_dispose_of.push_back(to_dispose);
 			p_acceleration_structure->scratch_buffer = RDD::BufferID();
 		}
@@ -323,6 +324,7 @@ Error RenderingDevice::_acceleration_structure_scratch_buffer_create(Acceleratio
 		ERR_FAIL_COND_V(!p_acceleration_structure->scratch_buffer, ERR_CANT_CREATE);
 
 		buffer_memory.add(scratch_size);
+		_memory_kind_add(MEMORY_KIND_AS_SCRATCH, driver->buffer_get_allocation_size(p_acceleration_structure->scratch_buffer));
 	}
 
 	return OK;
@@ -507,6 +509,8 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 	ERR_FAIL_COND_V_MSG(!acceleration_structure.driver_id, RID(), "Failed to create BLAS.");
 	acceleration_structure.size = driver->acceleration_structure_get_size_bytes(acceleration_structure.driver_id);
 	blas_memory.add(acceleration_structure.size);
+	_memory_kind_add(MEMORY_KIND_BLAS, acceleration_structure.size);
+	blas_count.increment();
 
 	acceleration_structure.draw_tracker = RDG::resource_tracker_create();
 	acceleration_structure.draw_tracker->acceleration_structure_driver_id = acceleration_structure.driver_id;
@@ -577,6 +581,8 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 	ERR_FAIL_COND_V_MSG(!acceleration_structure.driver_id, RID(), "Failed to create TLAS.");
 	acceleration_structure.size = driver->acceleration_structure_get_size_bytes(acceleration_structure.driver_id);
 	tlas_memory.add(acceleration_structure.size);
+	_memory_kind_add(MEMORY_KIND_TLAS, acceleration_structure.size);
+	tlas_count.increment();
 
 	acceleration_structure.draw_tracker = RDG::resource_tracker_create();
 	acceleration_structure.draw_tracker->acceleration_structure_driver_id = acceleration_structure.driver_id;
@@ -594,6 +600,19 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 
 bool RenderingDevice::acceleration_structure_is_valid(RID p_acceleration_structure) {
 	return acceleration_structure_owner.owns(p_acceleration_structure);
+}
+
+uint64_t RenderingDevice::acceleration_structure_get_storage_size(RID p_acceleration_structure) {
+	const AccelerationStructure *as = acceleration_structure_owner.get_or_null(p_acceleration_structure);
+	return as ? as->size : 0;
+}
+
+uint64_t RenderingDevice::buffer_get_size(RID p_buffer) {
+	if (!p_buffer.is_valid()) {
+		return 0;
+	}
+	const Buffer *buffer = _get_buffer_from_owner(p_buffer);
+	return buffer ? buffer->size : 0;
 }
 
 static constexpr const char *ACCELERATION_STRUCTURE_BUILD_IN_LIST_ERROR = "Acceleration structures can't be built while a draw, compute or raytracing list is being created.";
@@ -708,6 +727,7 @@ Error RenderingDevice::_tlas_write_instances(AccelerationStructure *p_tlas, RID 
 		}
 
 		buffer_memory.add(instance_buffer_size);
+		_memory_kind_add(MEMORY_KIND_TLAS_INSTANCES, instance_buffer_size);
 
 		AccelerationStructure::InstanceBuffer instance_buffer;
 		instance_buffer.driver_id = instance_buffer_driver_id;
@@ -819,6 +839,7 @@ Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_siz
 		to_dispose.driver_id = scratch.buffer;
 		DEV_ASSERT(scratch.size <= UINT32_MAX);
 		to_dispose.size = scratch.size;
+		to_dispose.memory_kind = MEMORY_KIND_AS_SCRATCH;
 		frames[frame].buffers_to_dispose_of.push_back(to_dispose);
 		scratch.buffer = RDD::BufferID();
 		scratch.size = 0;
@@ -831,6 +852,7 @@ Error RenderingDevice::_acceleration_structure_scratch_reallocate(uint64_t p_siz
 	scratch.sizer.record_resize(OS::get_singleton()->get_ticks_msec());
 
 	buffer_memory.add(p_size);
+	_memory_kind_add(MEMORY_KIND_AS_SCRATCH, p_size);
 
 	return OK;
 }
@@ -995,6 +1017,7 @@ RDD::BufferID RenderingDevice::_hit_sbt_buffer_create(uint32_t p_buffer_size) {
 	RDD::BufferID buffer = driver->buffer_create(p_buffer_size, RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_SHADER_BINDING_TABLE_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	if (buffer) {
 		buffer_memory.add(p_buffer_size);
+		_memory_kind_add(MEMORY_KIND_SBT, p_buffer_size);
 	}
 
 	return buffer;
@@ -1016,6 +1039,7 @@ Error RenderingDevice::_hit_sbt_buffer_update(HitShaderBindingTable *p_hit_sbt, 
 
 		p_hit_sbt->driver_id = buffer;
 		p_hit_sbt->size = buffer_size;
+		p_hit_sbt->memory_kind = MEMORY_KIND_SBT;
 		p_hit_sbt->draw_tracker = RDG::resource_tracker_create();
 		p_hit_sbt->draw_tracker->buffer_driver_id = buffer;
 
@@ -1951,6 +1975,8 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	}
 
 	buffer_memory.add(buffer.size);
+	buffer.memory_kind = MEMORY_KIND_STORAGE;
+	_memory_kind_add(MEMORY_KIND_STORAGE, buffer.size);
 
 	RID id = storage_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
@@ -1989,6 +2015,8 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 	}
 
 	buffer_memory.add(size_bytes);
+	texture_buffer.memory_kind = MEMORY_KIND_TEXEL;
+	_memory_kind_add(MEMORY_KIND_TEXEL, size_bytes);
 
 	RID id = texture_buffer_owner.make_rid(texture_buffer);
 #ifdef DEV_ENABLED
@@ -4342,6 +4370,8 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	}
 
 	buffer_memory.add(buffer.size);
+	buffer.memory_kind = MEMORY_KIND_VERTEX;
+	_memory_kind_add(MEMORY_KIND_VERTEX, buffer.size);
 
 	RID id = vertex_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
@@ -4560,6 +4590,8 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 	}
 
 	buffer_memory.add(index_buffer.size);
+	index_buffer.memory_kind = MEMORY_KIND_INDEX;
+	_memory_kind_add(MEMORY_KIND_INDEX, index_buffer.size);
 
 	RID id = index_buffer_owner.make_rid(index_buffer);
 #ifdef DEV_ENABLED
@@ -4826,6 +4858,8 @@ RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	}
 
 	buffer_memory.add(buffer.size);
+	buffer.memory_kind = MEMORY_KIND_UNIFORM;
+	_memory_kind_add(MEMORY_KIND_UNIFORM, buffer.size);
 
 	RID id = uniform_buffer_owner.make_rid(buffer);
 #ifdef DEV_ENABLED
@@ -5657,6 +5691,8 @@ Error RenderingDevice::_raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPip
 	}
 
 	buffer_memory.add(r_sbt_buffer.size);
+	r_sbt_buffer.memory_kind = MEMORY_KIND_SBT;
+	_memory_kind_add(MEMORY_KIND_SBT, r_sbt_buffer.size);
 
 	return OK;
 }
@@ -8604,6 +8640,7 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 
 		driver->buffer_free(pipeline->sbt_buffer.driver_id);
 		buffer_memory.sub(pipeline->sbt_buffer.size);
+		_memory_kind_add(MEMORY_KIND_SBT, -int64_t(pipeline->sbt_buffer.size));
 
 		driver->raytracing_pipeline_free(pipeline->driver_id);
 
@@ -8616,9 +8653,17 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 
 		_acceleration_structure_memory(acceleration_structure.type).sub(acceleration_structure.size);
 		driver->acceleration_structure_free(acceleration_structure.driver_id);
+		if (acceleration_structure.type == RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) {
+			_memory_kind_add(MEMORY_KIND_BLAS, -int64_t(acceleration_structure.size));
+			blas_count.decrement();
+		} else {
+			_memory_kind_add(MEMORY_KIND_TLAS, -int64_t(acceleration_structure.size));
+			tlas_count.decrement();
+		}
 
 		if (acceleration_structure.scratch_buffer) {
 			buffer_memory.sub(driver->buffer_get_allocation_size(acceleration_structure.scratch_buffer));
+			_memory_kind_add(MEMORY_KIND_AS_SCRATCH, -int64_t(driver->buffer_get_allocation_size(acceleration_structure.scratch_buffer)));
 			driver->buffer_free(acceleration_structure.scratch_buffer);
 		}
 
@@ -8630,6 +8675,7 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 			}
 
 			buffer_memory.sub(instance_buffer_size * acceleration_structure.instance_buffers.size());
+			_memory_kind_add(MEMORY_KIND_TLAS_INSTANCES, -int64_t(instance_buffer_size * acceleration_structure.instance_buffers.size()));
 		}
 
 		frames[p_frame].acceleration_structures_to_dispose_of.pop_front();
@@ -8689,6 +8735,7 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 		Buffer &buffer = frames[p_frame].buffers_to_dispose_of.front()->get();
 		driver->buffer_free(buffer.driver_id);
 		buffer_memory.sub(buffer.size);
+		_memory_kind_add(buffer.memory_kind, -int64_t(buffer.size));
 
 		frames[p_frame].buffers_to_dispose_of.pop_front();
 	}
@@ -8696,6 +8743,24 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 	if (frames_pending_resources_for_processing > 0u) {
 		--frames_pending_resources_for_processing;
 	}
+}
+
+Dictionary RenderingDevice::get_memory_usage_by_kind() const {
+	static const char *names[MEMORY_KIND_MAX] = { "other", "vertex", "index", "uniform", "storage", "texel", "blas", "tlas", "as_scratch", "tlas_instances", "sbt" };
+	Dictionary d;
+	for (uint32_t i = 0; i < MEMORY_KIND_MAX; i++) {
+		d[names[i]] = memory_kind_bytes[i].get();
+	}
+	d["blas_count"] = blas_count.get();
+	d["tlas_count"] = tlas_count.get();
+	d["textures"] = int64_t(texture_memory.get());
+	// Allocations of the driver's allocator that no kind above counts (texture fallbacks, staging, its own).
+	int64_t counted = int64_t(texture_memory.get());
+	for (uint32_t i = 0; i < MEMORY_KIND_MAX; i++) {
+		counted += memory_kind_bytes[i].get();
+	}
+	d["uncounted"] = int64_t(driver->get_total_memory_used()) - counted;
+	return d;
 }
 
 uint32_t RenderingDevice::get_frame_delay() const {
@@ -9961,6 +10026,7 @@ void RenderingDevice::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_device_pipeline_cache_uuid"), &RenderingDevice::get_device_pipeline_cache_uuid);
 
 	ClassDB::bind_method(D_METHOD("get_memory_usage", "type"), &RenderingDevice::get_memory_usage);
+	ClassDB::bind_method(D_METHOD("get_memory_usage_by_kind"), &RenderingDevice::get_memory_usage_by_kind);
 
 	ClassDB::bind_method(D_METHOD("get_driver_resource", "resource", "rid", "index"), &RenderingDevice::get_driver_resource);
 

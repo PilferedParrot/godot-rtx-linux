@@ -1260,6 +1260,11 @@ void RenderRaytracing::prepare_frame() {
 
 	_evict_dead_mesh_groups();
 
+	static const bool mem_stats = OS::get_singleton()->get_environment("GODOT_RT_MEM_STATS") == "1";
+	if (mem_stats) {
+		_log_memory_census(current_frame);
+	}
+
 	// Finish async HG compiles so live_ready_mask matches this frame (sync path fills at build_tlas end).
 	SceneShaderRaytracing::get_singleton()->drain_completed_compiles();
 
@@ -4058,6 +4063,122 @@ void RenderRaytracing::_trim_mesh_group_variants(uint64_t p_mesh_id) {
 		_free_blas_resources(blas_transform_pool, entry.blas, entry.transforms.ptr(), entry.transforms.size());
 		mesh_groups.erase(key);
 	}
+}
+
+// Each cache's entries, the memory they hold (BLAS storage and the cache's own buffers) and how much of that was not
+// used in the last IDLE frames; merged MultiMesh entries also by whether their MultiMesh still exists.
+void RenderRaytracing::_log_memory_census(uint32_t p_frame) {
+	static uint64_t next_usec = 0;
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now < next_usec) {
+		return;
+	}
+	next_usec = now + 1000000;
+	constexpr uint32_t IDLE = 120;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	auto as_mib = [](uint64_t p_bytes) { return double(p_bytes) / (1024.0 * 1024.0); };
+
+	// Mesh surfaces: one BLAS per mesh surface, freed by RD with the mesh's buffers.
+	uint32_t surf_n = 0, surf_idle_n = 0;
+	uint64_t surf_b = 0, surf_idle_b = 0;
+	for (uint32_t i = 0; i < surface_chunks.size(); i++) {
+		if (!surface_chunks[i]) {
+			continue;
+		}
+		for (uint32_t j = 0; j < RT_CACHE_CHUNK_SIZE; j++) {
+			const RTCacheEntry &e = surface_chunks[i][j];
+			if (!e.ptr || !rd->acceleration_structure_is_valid(e.ptr->blas)) {
+				continue;
+			}
+			const uint64_t b = rd->acceleration_structure_get_storage_size(e.ptr->blas);
+			surf_n++;
+			surf_b += b;
+			if (p_frame - e.last_used_frame > IDLE) {
+				surf_idle_n++;
+				surf_idle_b += b;
+			}
+		}
+	}
+
+	// Merged MultiMesh entries: which MultiMesh each belongs to is known only through mm_handles.
+	HashSet<RID> orphaned;
+	for (uint32_t li = 0; li < mm_handles.size(); li++) {
+		const MMSurfaceHandles &h = mm_handles[li];
+		if (h.per_surface.is_empty()) {
+			continue;
+		}
+		const RID mm = RID::from_uint64((uint64_t(h.mm_validator) << 32) | li);
+		if (!mesh_storage->owns_multimesh(mm)) {
+			for (const RID &handle : h.per_surface) {
+				orphaned.insert(handle);
+			}
+		}
+	}
+	uint32_t mm_n = 0, mm_idle_n = 0, mm_orphan_n = 0;
+	uint64_t mm_blas_b = 0, mm_buf_b = 0, mm_idle_b = 0, mm_orphan_b = 0;
+	for (const RID &handle : merged_mm_pool.get_owned_list()) {
+		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(handle);
+		if (!e) {
+			continue;
+		}
+		const uint64_t blas_b = rd->acceleration_structure_get_storage_size(e->blas);
+		const uint64_t buf_b = rd->buffer_get_size(e->merged_vtx_buffer) + rd->buffer_get_size(e->merged_attr_buffer) +
+				rd->buffer_get_size(e->replicated_idx_buffer) + rd->buffer_get_size(e->prev_pos_buffer);
+		mm_n++;
+		mm_blas_b += blas_b;
+		mm_buf_b += buf_b;
+		if (p_frame - e->last_used_frame > IDLE) {
+			mm_idle_n++;
+			mm_idle_b += blas_b + buf_b;
+		}
+		if (orphaned.has(handle)) {
+			mm_orphan_n++;
+			mm_orphan_b += blas_b + buf_b;
+		}
+	}
+
+	uint32_t group_n = 0, group_dead_n = 0;
+	uint64_t group_b = 0;
+	for (const KeyValue<RTMeshGroupKey, RTMeshGroupEntry> &kv : mesh_groups) {
+		group_n++;
+		group_b += rd->acceleration_structure_get_storage_size(kv.value.blas);
+		if (!mesh_storage->owns_mesh(RID::from_uint64(kv.key.mesh_id))) {
+			group_dead_n++;
+		}
+	}
+
+	uint32_t def_n = 0;
+	uint64_t def_b = 0;
+	for (const RID &handle : deformed_pool.get_owned_list()) {
+		const RTDeformedCacheEntry *e = deformed_pool.get_or_null(handle);
+		if (!e) {
+			continue;
+		}
+		def_n++;
+		def_b += rd->buffer_get_size(e->owned_vb_full) + rd->buffer_get_size(e->prev_pos_vb) + rd->buffer_get_size(e->owned_ib);
+		if (e->ptr) {
+			def_b += rd->acceleration_structure_get_storage_size(e->ptr->blas);
+		}
+	}
+
+	uint64_t tlas_b = 0, state_buf_b = 0;
+	uint32_t tlas_inst = 0;
+	for (const KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
+		const RTViewportState *s = kv.value;
+		tlas_b += rd->acceleration_structure_get_storage_size(s->tlas) + rd->acceleration_structure_get_storage_size(s->tlas_transparent) +
+				rd->acceleration_structure_get_storage_size(s->decal_tlas);
+		tlas_inst += s->tlas_max_instances + s->tlas_transparent_max_instances;
+		state_buf_b += rd->buffer_get_size(s->geometry_buffer) + rd->buffer_get_size(s->motion_index_buffer) +
+				rd->buffer_get_size(s->motion_transform_buffer) + rd->buffer_get_size(s->merge_billboard_buffer) +
+				rd->buffer_get_size(s->decal_buffer);
+	}
+
+	print_line(vformat("[rt-mem] frame %d: surface BLAS %d (%.0f MiB; idle %d, %.0f MiB); merged MultiMesh %d (BLAS %.0f MiB, buffers %.0f MiB; idle %d, %.0f MiB; MultiMesh freed %d, %.0f MiB); mesh groups %d (%.0f MiB, mesh freed %d); deformed %d (%.0f MiB); TLAS %.0f MiB for %d instances, state buffers %.0f MiB; capture arena %.0f MiB; blas transform pages %d",
+			p_frame, surf_n, as_mib(surf_b), surf_idle_n, as_mib(surf_idle_b),
+			mm_n, as_mib(mm_blas_b), as_mib(mm_buf_b), mm_idle_n, as_mib(mm_idle_b), mm_orphan_n, as_mib(mm_orphan_b),
+			group_n, as_mib(group_b), group_dead_n, def_n, as_mib(def_b),
+			as_mib(tlas_b), tlas_inst, as_mib(state_buf_b), as_mib(rd->buffer_get_size(capture_arena)), blas_transform_pool.get_page_count()));
 }
 
 void RenderRaytracing::_evict_dead_mesh_groups() {
