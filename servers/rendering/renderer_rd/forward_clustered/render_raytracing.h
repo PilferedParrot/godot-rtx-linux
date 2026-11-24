@@ -1315,6 +1315,13 @@ class RenderRaytracing {
 	void _evict_dead_mesh_groups();
 	// GODOT_RT_MEM_STATS=1: once a second, what the path tracer's caches hold (patch 0034).
 	void _log_memory_census(uint32_t p_frame);
+	// Merged MultiMesh entries traced in the last frame the census sampled: count and bytes by the distance of their
+	// bounds from the camera (under 50, 150, 400, 1000 m, beyond) and by triangles per instance (2, 64, 1024, more).
+	bool census_sample = false;
+	uint32_t census_dist_n[5] = {};
+	uint64_t census_dist_b[5] = {};
+	uint32_t census_tri_n[4] = {};
+	uint64_t census_tri_b[4] = {};
 
 	LocalVector<uint32_t> material_free_slots;
 	uint32_t next_material_slot = 0;

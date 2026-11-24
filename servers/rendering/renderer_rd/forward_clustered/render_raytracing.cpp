@@ -1131,7 +1131,7 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 
 // Pool eviction and handle map pruning only bound memory (expired entries are reset or reused on access, freed
 // handles reallocated), so each call checks a bounded slice and resumes there next frame: no frame scans everything.
-static constexpr uint32_t RT_SWEEP_BUDGET = 64;
+static constexpr uint32_t RT_SWEEP_BUDGET = 1024; // 64 before patch 0035: with thousands of merged entries a full sweep took seconds, and expired entries kept their memory that long
 
 // Calls p_visit(handle, entry) for up to RT_SWEEP_BUDGET live entries of p_pool. p_visit may free the entry it gets.
 template <typename T, typename F>
@@ -1203,6 +1203,7 @@ void RenderRaytracing::prepare_frame() {
 	_evict_dead_mesh_groups();
 
 	static const bool mem_stats = OS::get_singleton()->get_environment("GODOT_RT_MEM_STATS") == "1";
+	census_sample = false;
 	if (mem_stats) {
 		_log_memory_census(current_frame);
 	}
@@ -4117,6 +4118,26 @@ void RenderRaytracing::_log_memory_census(uint32_t p_frame) {
 				rd->buffer_get_size(s->decal_buffer);
 	}
 
+	{
+		String split = "[rt-mem] merged traced last sample by distance <50/150/400/1000/more m:";
+		for (uint32_t i = 0; i < 5; i++) {
+			split += vformat(" %d (%.0f MiB)", census_dist_n[i], as_mib(census_dist_b[i]));
+		}
+		split += "; by triangles per instance <=2/64/1024/more:";
+		for (uint32_t i = 0; i < 4; i++) {
+			split += vformat(" %d (%.0f MiB)", census_tri_n[i], as_mib(census_tri_b[i]));
+		}
+		print_line(split);
+		for (uint32_t i = 0; i < 5; i++) {
+			census_dist_n[i] = 0;
+			census_dist_b[i] = 0;
+		}
+		for (uint32_t i = 0; i < 4; i++) {
+			census_tri_n[i] = 0;
+			census_tri_b[i] = 0;
+		}
+		census_sample = true; // The next TLAS build samples; cleared below on the frame after.
+	}
 	print_line(vformat("[rt-mem] frame %d: surface BLAS %d (%.0f MiB; idle %d, %.0f MiB); merged MultiMesh %d (BLAS %.0f MiB, buffers %.0f MiB; idle %d, %.0f MiB; MultiMesh freed %d, %.0f MiB); mesh groups %d (%.0f MiB, mesh freed %d); deformed %d (%.0f MiB); TLAS %.0f MiB for %d instances, state buffers %.0f MiB; capture arena %.0f MiB; blas transform pages %d",
 			p_frame, surf_n, as_mib(surf_b), surf_idle_n, as_mib(surf_idle_b),
 			mm_n, as_mib(mm_blas_b), as_mib(mm_buf_b), mm_idle_n, as_mib(mm_idle_b), mm_orphan_n, as_mib(mm_orphan_b),
@@ -4553,6 +4574,22 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
 		if (merged) {
 			diag_mm_merged++;
+			if (rt.census_sample && jobs[i].entry && render_data->scene_data) {
+				const RTMergedMMEntry &e = *jobs[i].entry;
+				RD *rd = RD::get_singleton();
+				const uint64_t b = rd->acceleration_structure_get_storage_size(e.blas) + rd->buffer_get_size(e.merged_vtx_buffer) +
+						rd->buffer_get_size(e.merged_attr_buffer) + rd->buffer_get_size(e.replicated_idx_buffer) + rd->buffer_get_size(e.prev_pos_buffer);
+				const Vector3 cam = render_data->scene_data->cam_transform.origin;
+				const Vector3 nearest = cam.clamp(pending.aabb.position, pending.aabb.position + pending.aabb.size);
+				const float d = cam.distance_to(nearest);
+				const uint32_t di = d < 50.0f ? 0 : d < 150.0f ? 1 : d < 400.0f ? 2 : d < 1000.0f ? 3 : 4;
+				const uint64_t per = pending.source.count ? _rt_merged_triangle_count(pending.source, pending.mesh_surface, pending.bake.captured) / pending.source.count : 0;
+				const uint32_t ti = per <= 2 ? 0 : per <= 64 ? 1 : per <= 1024 ? 2 : 3;
+				rt.census_dist_n[di]++;
+				rt.census_dist_b[di] += b;
+				rt.census_tri_n[ti]++;
+				rt.census_tri_b[ti] += b;
+			}
 		}
 		if (!merged && !pending.source.particles && !pending.bake.captured) {
 			fallbacks.push_back({ i, instance_data });
