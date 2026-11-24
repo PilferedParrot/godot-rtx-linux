@@ -6476,6 +6476,15 @@ void RenderingDeviceDriverVulkan::acceleration_structure_free(AccelerationStruct
 #endif
 }
 
+uint64_t RenderingDeviceDriverVulkan::acceleration_structure_get_size_bytes(AccelerationStructureID p_acceleration_structure) {
+#if VULKAN_RAYTRACING_ENABLED
+	const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)p_acceleration_structure.id;
+	return (accel_info && accel_info->buffer) ? buffer_get_allocation_size(accel_info->buffer) : 0;
+#else
+	return 0;
+#endif
+}
+
 uint32_t RenderingDeviceDriverVulkan::acceleration_structure_get_scratch_size_bytes(AccelerationStructureID p_acceleration_structure) {
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
 	ERR_FAIL_NULL_V_MSG(accel_info, 0, "Vulkan raytracing acceleration structure input parameter is not valid.");

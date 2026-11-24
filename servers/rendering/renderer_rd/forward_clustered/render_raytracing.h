@@ -1313,6 +1313,8 @@ class RenderRaytracing {
 	RTMeshGroupEntry *_process_mesh_group(const RTMeshGroupKey &p_key, Span<const RTPlanSurface> p_members, LocalVector<RID> &r_dirty_blas_list);
 	void _trim_mesh_group_variants(uint64_t p_mesh_id);
 	void _evict_dead_mesh_groups();
+	// GODOT_RT_MEM_STATS=1: once a second, what the path tracer's caches hold (patch 0034).
+	void _log_memory_census(uint32_t p_frame);
 
 	LocalVector<uint32_t> material_free_slots;
 	uint32_t next_material_slot = 0;

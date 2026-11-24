@@ -34,6 +34,7 @@
 #include "core/os/condition_variable.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/rb_set.h"
 #include "core/templates/rid_owner.h"
 #include "core/variant/typed_array.h"
@@ -181,6 +182,7 @@ private:
 	struct Buffer {
 		RDD::BufferID driver_id;
 		uint32_t size = 0;
+		uint8_t memory_kind = 0; // MemoryKind, for get_memory_usage_by_kind().
 		BitField<RDD::BufferUsageBits> usage = {};
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
@@ -1341,6 +1343,7 @@ private:
 
 		// Scratch buffer used by tracked builds, owned by the AS. Batched builds use acceleration_structure_scratch.
 		RDD::BufferID scratch_buffer;
+		uint64_t storage_size = 0; // Bytes of the driver's storage of the structure, for get_memory_usage_by_kind().
 
 #ifdef DEV_ENABLED
 		// TLAS last built by acceleration_structure_build_batch(): the BLASes its instances reference.
@@ -1441,6 +1444,8 @@ public:
 	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags);
 	RID tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags);
 	bool acceleration_structure_is_valid(RID p_acceleration_structure);
+	uint64_t acceleration_structure_get_storage_size(RID p_acceleration_structure); // 0 when not a structure (patch 0034).
+	uint64_t buffer_get_size(RID p_buffer); // Bytes of any buffer kind; 0 when not a buffer (patch 0034).
 
 	typedef int64_t HitShaderBindingTableRange;
 
@@ -1959,6 +1964,31 @@ private:
 
 	uint64_t texture_memory = 0;
 	uint64_t buffer_memory = 0;
+
+public:
+	// What the renderer's memory holds, by kind (patch 0034). buffer_memory counts every buffer kind except BLAS and TLAS
+	// storage, which the driver allocates itself and only MEMORY_TOTAL saw before.
+	enum MemoryKind {
+		MEMORY_KIND_OTHER, // Buffers created through no tracked path (texture fallbacks).
+		MEMORY_KIND_VERTEX,
+		MEMORY_KIND_INDEX,
+		MEMORY_KIND_UNIFORM,
+		MEMORY_KIND_STORAGE,
+		MEMORY_KIND_TEXEL,
+		MEMORY_KIND_BLAS, // Acceleration structure storage.
+		MEMORY_KIND_TLAS, // Acceleration structure storage.
+		MEMORY_KIND_AS_SCRATCH, // Build scratch: per structure and the shared batch buffer.
+		MEMORY_KIND_TLAS_INSTANCES, // Instance upload buffers of TLASes.
+		MEMORY_KIND_SBT, // Shader binding tables.
+		MEMORY_KIND_MAX,
+	};
+	Dictionary get_memory_usage_by_kind() const;
+
+private:
+	SafeNumeric<int64_t> memory_kind_bytes[MEMORY_KIND_MAX];
+	SafeNumeric<int64_t> blas_count;
+	SafeNumeric<int64_t> tlas_count;
+	_FORCE_INLINE_ void _memory_kind_add(uint32_t p_kind, int64_t p_bytes) { memory_kind_bytes[p_kind].add(p_bytes); }
 
 protected:
 	void execute_chained_cmds(bool p_present_swap_chain,
