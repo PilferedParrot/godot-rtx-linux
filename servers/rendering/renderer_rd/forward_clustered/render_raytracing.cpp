@@ -4476,6 +4476,10 @@ private:
 	static bool _moved(const Instance &p_inst) {
 		return p_inst.transform_status == Instance::TransformStatus::MOVED;
 	}
+	// 0039: whether the instance moved since the frame before, and from where, as the tracer drew it. The status
+	// alone (MOVED, set by set_transform, aged out a frame after the last one) misses a move whose set_transform
+	// carried an earlier frame number; see _motion's comment.
+	static bool _motion(const Instance &p_inst, const Transform3D *&r_prev);
 
 	static bool _casts_self_shadow(const Instance &p_inst) { return p_inst.rt_self_shadowing && p_inst.rt_shadow_caster; }
 	uint32_t _self_shadowing_flag(uint8_t p_tlas_mask) const {
@@ -4794,7 +4798,8 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 	rt.geometry_data.push_back(geom);
 	RT_VALIDATE(RTGeometrySources sources; sources.vertex = ps->gpu_buffer; rt.geometry_sources.push_back(sources));
 	rt.tlas_instances.custom_indices.push_back(rt.geometry_data.size() - 1);
-	rt.motion_indices.push_back(_moved(p_inst) ? _push_motion_transform(_prev_transform(p_inst)) : -1);
+	const Transform3D *motion_prev = nullptr;
+	rt.motion_indices.push_back(_motion(p_inst, motion_prev) ? _push_motion_transform(*motion_prev) : -1);
 
 	// Procedural instances disable triangle culling and are opaque.
 	const uint32_t inst_flags = RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT |
@@ -4817,8 +4822,10 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 
 	// World-space particle records are drawn without the node transform.
 	const Transform3D node_transform = source.world_space ? Transform3D() : p_inst.transform;
-	const Transform3D prev_node_transform = source.world_space ? Transform3D() : _prev_transform(p_inst);
-	const bool transform_moved = !source.world_space && _moved(p_inst);
+	const Transform3D *motion_prev = nullptr;
+	const bool inst_moved = _motion(p_inst, motion_prev);
+	const Transform3D prev_node_transform = source.world_space ? Transform3D() : *motion_prev;
+	const bool transform_moved = !source.world_space && inst_moved;
 
 	// Particle surface indices restart for every draw pass mesh, so they are keyed by list position.
 	uint32_t surface_ordinal = 0;
@@ -5075,12 +5082,47 @@ void RTTlasBuilder::_plan_groups(RTPlanScratch &r_scratch, RTPlanArena &r_arena,
 	r_record.surface_count = uint16_t(count);
 }
 
+// GODOT_RT_MOTION=status: the motion from transform_status alone, as before 0039. GODOT_RT_MOTION_LOG=1: a line
+// for every instance whose motion the two ways disagree on.
+bool RTTlasBuilder::_motion(const Instance &p_inst, const Transform3D *&r_prev) {
+	static const bool from_status = OS::get_singleton()->get_environment("GODOT_RT_MOTION") == "status";
+	static const bool log = OS::get_singleton()->get_environment("GODOT_RT_MOTION_LOG") == "1";
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const bool status_moved = _moved(p_inst);
+	if (p_inst.rt_drawn_frame == frame) {
+		// Drawn already this frame (another traced view): the same answer.
+		r_prev = &p_inst.rt_motion_prev;
+		return from_status ? status_moved : p_inst.rt_motion_moved;
+	}
+	bool moved = status_moved;
+	Transform3D prev = _prev_transform(p_inst);
+	if (p_inst.transform_status != Instance::TransformStatus::TELEPORTED && p_inst.rt_drawn_frame != UINT64_MAX && p_inst.rt_drawn_frame + 1 == frame) {
+		moved = p_inst.rt_drawn_transform != p_inst.transform;
+		prev = p_inst.rt_drawn_transform;
+		if (log && (moved != status_moved || (moved && !(prev == p_inst.prev_transform)))) {
+			const Vector3 d = p_inst.transform.origin - p_inst.rt_drawn_transform.origin;
+			const Vector3 ds = p_inst.transform.origin - p_inst.prev_transform.origin;
+			print_line(vformat("[rt-motion] frame %d instance %d (aabb %.1f m): drawn moved %.3f m, status %s (changed at frame %d, aged %d), status motion %.3f m",
+					(int64_t)frame, (int64_t)p_inst.rt_index, p_inst.transformed_aabb.size.length(), d.length(),
+					p_inst.transform_status == Instance::TransformStatus::MOVED ? "MOVED" : (p_inst.transform_status == Instance::TransformStatus::NONE ? "NONE" : "TELEPORTED"),
+					(int64_t)p_inst.prev_transform_change_frame, (int64_t)p_inst.last_aged_frame, status_moved ? ds.length() : 0.0));
+		}
+	}
+	p_inst.rt_drawn_frame = frame;
+	p_inst.rt_drawn_transform = p_inst.transform;
+	p_inst.rt_motion_prev = from_status ? _prev_transform(p_inst) : prev;
+	p_inst.rt_motion_moved = from_status ? status_moved : moved;
+	r_prev = &p_inst.rt_motion_prev;
+	return p_inst.rt_motion_moved;
+}
+
 void RTTlasBuilder::_apply_mesh_instance(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record) {
 	pending_surface_count += p_record.pending_surfaces;
 	if (p_record.surface_count == 0) {
 		return;
 	}
-	const int32_t motion_index = _moved(p_inst) ? _push_motion_transform(_prev_transform(p_inst)) : -1;
+	const Transform3D *motion_prev = nullptr;
+	const int32_t motion_index = _motion(p_inst, motion_prev) ? _push_motion_transform(*motion_prev) : -1;
 	const RTPlanSurface *surfaces = p_arena.surfaces.ptr() + p_record.range_begin;
 	for (uint32_t g = 0; g < p_record.group_count; g++) {
 		const RTPlanGroup &group = p_arena.groups[p_record.range_begin + g];
@@ -5096,7 +5138,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 	int32_t motion_index = p_motion_index;
 	if (billboard.is_camera_dependent()) {
 		tlas_transform = RenderingBillboard::compute_world_transform(billboard, p_inst.transform, billboard_camera);
-		const Transform3D prev_tlas_transform = RenderingBillboard::compute_world_transform(billboard, _prev_transform(p_inst), prev_billboard_camera);
+		const Transform3D prev_tlas_transform = RenderingBillboard::compute_world_transform(billboard, p_inst.rt_motion_prev, prev_billboard_camera); // Set by _motion (0039).
 		motion_index = prev_tlas_transform != tlas_transform ? _push_motion_transform(prev_tlas_transform) : -1;
 	}
 
