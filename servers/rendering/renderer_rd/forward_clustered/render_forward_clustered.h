@@ -620,6 +620,12 @@ protected:
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
 		TransformStatus transform_status = TransformStatus::MOVED;
 		Transform3D prev_transform;
+		// The tracer's own record of the transform it drew this instance with, and when (0039): motion is taken
+		// from it when the instance was drawn the frame before. Written by the TLAS builder on the render thread.
+		mutable Transform3D rt_drawn_transform;
+		mutable Transform3D rt_motion_prev;
+		mutable uint64_t rt_drawn_frame = UINT64_MAX;
+		mutable bool rt_motion_moved = false;
 
 		// lightmap
 		RID lightmap_instance;
