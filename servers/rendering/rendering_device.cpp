@@ -61,6 +61,12 @@
 #define ERR_RENDER_THREAD_GUARD() ERR_FAIL_COND_MSG(render_thread_id != Thread::get_caller_id(), ERR_RENDER_THREAD_MSG);
 #define ERR_RENDER_THREAD_GUARD_V(m_ret) ERR_FAIL_COND_V_MSG(render_thread_id != Thread::get_caller_id(), (m_ret), ERR_RENDER_THREAD_MSG);
 
+// GODOT_RD_UPLOAD_LOG=1: a line for each large texture upload, staging stall and slow transfer submit (0037).
+static bool _rd_upload_log() {
+	static const bool on = OS::get_singleton()->get_environment("GODOT_RD_UPLOAD_LOG") == "1";
+	return on;
+}
+
 /**************************/
 /**** HELPER FUNCTIONS ****/
 /**************************/
@@ -1462,6 +1468,12 @@ Error RenderingDevice::_staging_buffer_allocate(StagingBuffers &p_staging_buffer
 
 	p_staging_buffers.used = true;
 
+	if (r_required_action != STAGING_REQUIRED_ACTION_NONE && _rd_upload_log()) {
+		print_line(vformat("[rd-upload] frame %d staging %s for %.1f MiB on %s", (int64_t)frames_drawn,
+				r_required_action == STAGING_REQUIRED_ACTION_FLUSH_AND_STALL_ALL ? "FLUSH_AND_STALL_ALL" : "STALL_PREVIOUS",
+				p_amount / 1048576.0, render_thread_id == Thread::get_caller_id() ? "render thread" : "worker"));
+	}
+
 	return OK;
 }
 
@@ -2587,6 +2599,216 @@ uint32_t RenderingDevice::_texture_alignment(Texture *p_texture) const {
 	return least_common_multiple(alignment, driver->api_trait_get(RDD::API_TRAIT_TEXTURE_TRANSFER_ALIGNMENT));
 }
 
+// 0037: a texture's initial data made on a thread other than the render thread goes up in pieces of at most this
+// many bytes (GODOT_RD_UPLOAD_CHUNK_MB, default 16; 0 restores the one-piece upload), one piece a drawn frame.
+static uint32_t _rd_upload_chunk_bytes() {
+	static const uint32_t bytes = [] {
+		const String v = OS::get_singleton()->get_environment("GODOT_RD_UPLOAD_CHUNK_MB");
+		const int mb = v.is_empty() ? 16 : CLAMP(v.to_int(), 0, 1024);
+		return uint32_t(mb) * 1024u * 1024u;
+	}();
+	return bytes;
+}
+
+// 0037: the whole-texture upload of _texture_initialize, cut into pieces of at most p_chunk_bytes of staging: whole
+// mipmap levels where they fit, row bands of a level where they do not. Each piece takes a transfer worker, copies
+// into its staging buffer, is submitted and waited for on this (non-render) thread, and gives the worker back; the
+// next piece waits for the next drawn frame (at most 25 ms). So no frame's transfer carries more than one piece of a
+// texture, the worker's lock (which the end of the frame takes to submit) is held for one piece's copy, and the
+// staging buffer stays at the piece size instead of growing to the texture's next power of two. The texture is not
+// handed out before this returns, so nothing draws it half uploaded; every piece is done on the card by then, so the
+// draw waits on no transfer for it (its last barrier to the sampling layout goes in the next frame, as with an
+// immediate flush).
+Error RenderingDevice::_texture_initialize_chunked(Texture *p_texture, uint32_t p_layer, const Vector<uint8_t> &p_data, RDD::TextureLayout p_dst_layout, uint32_t p_chunk_bytes) {
+	Texture *texture = p_texture;
+	const uint32_t required_align = _texture_alignment(texture);
+	uint32_t block_w, block_h;
+	get_compressed_image_format_block_dimensions(texture->format, block_w, block_h);
+	const uint32_t pixel_size = get_image_format_pixel_size(texture->format);
+	const uint32_t block_size = get_compressed_image_format_block_byte_size(texture->format);
+	const uint32_t pitch_step = driver->api_trait_get(RDD::API_TRAIT_TEXTURE_DATA_ROW_PITCH_STEP);
+	const bool honors_barriers = driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS);
+
+	struct Band {
+		uint32_t mip = 0;
+		uint32_t src_offset = 0; // The level's start in p_data.
+		uint32_t width = 0; // The level's padded width (block multiple).
+		uint32_t logic_width = 0;
+		uint32_t y = 0; // First pixel row of the band (block multiple).
+		uint32_t rows = 0; // Padded pixel rows in the band (block multiple).
+		uint32_t logic_rows = 0;
+		uint32_t pitch = 0;
+		uint32_t staging_offset = 0; // Within the piece.
+	};
+	struct Piece {
+		uint32_t first_band = 0;
+		uint32_t band_count = 0;
+		uint32_t size = 0;
+	};
+	LocalVector<Band> bands;
+	LocalVector<Piece> pieces;
+	pieces.push_back(Piece());
+
+	auto _aligned = [&](uint32_t p_offset) {
+		if (required_align > 0 && (p_offset % required_align) != 0) {
+			p_offset += required_align - (p_offset % required_align);
+		}
+		return p_offset;
+	};
+
+	uint32_t mipmap_offset = 0;
+	uint32_t logic_width = texture->width;
+	uint32_t logic_height = texture->height;
+	for (uint32_t mm_i = 0; mm_i < texture->mipmaps; mm_i++) {
+		uint32_t width = 0, height = 0, depth = 0;
+		const uint32_t image_total = get_image_format_required_size(texture->format, texture->width, texture->height, texture->depth, mm_i + 1, &width, &height, &depth);
+		uint32_t pitch = get_compressed_image_format_pixels_shifted(texture->format, width * pixel_size * block_w);
+		pitch = STEPIFY(pitch, pitch_step);
+		// Staging bytes for one block row of this level, as _texture_initialize counts them.
+		const uint32_t block_row_bytes = MAX(1u, get_compressed_image_format_pixels_shifted(texture->format, pitch * block_h));
+
+		uint32_t y = 0;
+		while (y < height) {
+			Piece *piece = &pieces[pieces.size() - 1];
+			uint32_t offset = _aligned(piece->size);
+			uint32_t room = offset < p_chunk_bytes ? p_chunk_bytes - offset : 0;
+			if (room < block_row_bytes && piece->band_count > 0) {
+				pieces.push_back(Piece());
+				piece = &pieces[pieces.size() - 1];
+				piece->first_band = bands.size();
+				offset = 0;
+				room = p_chunk_bytes;
+			}
+			const uint32_t block_rows_left = (height - y) / block_h;
+			const uint32_t block_rows = CLAMP(room / block_row_bytes, 1u, block_rows_left);
+			Band band;
+			band.mip = mm_i;
+			band.src_offset = mipmap_offset;
+			band.width = width;
+			band.logic_width = logic_width;
+			band.y = y;
+			band.rows = block_rows * block_h;
+			band.logic_rows = MIN(band.rows, logic_height > y ? logic_height - y : 0u);
+			band.pitch = pitch;
+			band.staging_offset = offset;
+			bands.push_back(band);
+			piece->band_count++;
+			piece->size = offset + get_compressed_image_format_pixels_shifted(texture->format, pitch * band.rows);
+			y += band.rows;
+		}
+
+		mipmap_offset = image_total;
+		logic_width = MAX(1u, logic_width >> 1);
+		logic_height = MAX(1u, logic_height >> 1);
+	}
+	ERR_FAIL_COND_V(mipmap_offset != (uint32_t)p_data.size(), ERR_BUG);
+
+	const bool upload_log = _rd_upload_log();
+	const uint64_t t0 = upload_log ? OS::get_singleton()->get_ticks_usec() : 0;
+	const uint64_t frame0 = frames_drawn;
+	uint64_t longest_hold_us = 0;
+	const uint8_t *read_ptr = p_data.ptr();
+
+	for (uint32_t p = 0; p < pieces.size(); p++) {
+		const Piece &piece = pieces[p];
+		const uint64_t hold_t0 = upload_log ? OS::get_singleton()->get_ticks_usec() : 0;
+		uint32_t staging_worker_offset = 0;
+		TransferWorker *transfer_worker = _acquire_transfer_worker(piece.size, required_align, staging_worker_offset);
+		{
+			MutexLock lock(transfer_worker->operations_mutex);
+			++transfer_worker->operations_counter;
+		}
+
+		uint8_t *write_ptr = driver->buffer_map(transfer_worker->staging_buffer);
+		if (write_ptr == nullptr) {
+			_release_transfer_worker(transfer_worker);
+			ERR_FAIL_V(ERR_CANT_CREATE);
+		}
+
+		if (p == 0 && honors_barriers) {
+			RDD::TextureBarrier tb;
+			tb.texture = texture->driver_id;
+			tb.dst_access = RDD::BARRIER_ACCESS_COPY_WRITE_BIT;
+			tb.prev_layout = RDD::TEXTURE_LAYOUT_UNDEFINED;
+			tb.next_layout = p_dst_layout;
+			tb.subresources.aspect = texture->barrier_aspect_flags;
+			tb.subresources.mipmap_count = texture->mipmaps;
+			tb.subresources.base_layer = p_layer;
+			tb.subresources.layer_count = 1;
+			driver->command_pipeline_barrier(transfer_worker->command_buffer, RDD::PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, RDD::PIPELINE_STAGE_COPY_BIT, {}, {}, tb, {});
+		}
+
+		for (uint32_t b = piece.first_band; b < piece.first_band + piece.band_count; b++) {
+			const Band &band = bands[b];
+			const uint64_t staging_buffer_offset = uint64_t(staging_worker_offset) + band.staging_offset;
+			const bool is_block = (block_w != 1 || block_h != 1);
+			const uint32_t src_row_bytes = is_block ? (band.width / block_w) * block_size : band.width * pixel_size;
+			if (src_row_bytes == band.pitch) {
+				// Rows are contiguous in both: one memcpy instead of the byte loop.
+				const uint32_t src_rows_before = band.y / block_h;
+				const uint32_t src_rows = band.rows / block_h;
+				memcpy(write_ptr + staging_buffer_offset, read_ptr + band.src_offset + uint64_t(src_rows_before) * src_row_bytes, uint64_t(src_rows) * src_row_bytes);
+			} else {
+				_copy_region_block_or_regular(read_ptr + band.src_offset, write_ptr + staging_buffer_offset, 0, band.y, band.width, band.width, band.rows, block_w, block_h, band.pitch, pixel_size, block_size);
+			}
+
+			if (band.logic_rows == 0) {
+				continue; // Padding rows only (cannot happen for block-aligned levels; kept safe).
+			}
+			RDD::BufferTextureCopyRegion copy_region;
+			copy_region.buffer_offset = staging_buffer_offset;
+			copy_region.row_pitch = band.pitch;
+			copy_region.texture_subresource.aspect = texture->read_aspect_flags.has_flag(RDD::TEXTURE_ASPECT_DEPTH_BIT) ? RDD::TEXTURE_ASPECT_DEPTH : RDD::TEXTURE_ASPECT_COLOR;
+			copy_region.texture_subresource.mipmap = band.mip;
+			copy_region.texture_subresource.layer = p_layer;
+			copy_region.texture_offset = Vector3i(0, band.y, 0);
+			copy_region.texture_region_size = Vector3i(band.logic_width, band.logic_rows, 1);
+			driver->command_copy_buffer_to_texture(transfer_worker->command_buffer, transfer_worker->staging_buffer, texture->driver_id, p_dst_layout, copy_region);
+		}
+
+		driver->buffer_unmap(transfer_worker->staging_buffer);
+
+		const bool last = (p + 1 == pieces.size());
+		if (last && texture->draw_tracker == nullptr && honors_barriers) {
+			RDD::TextureBarrier tb;
+			tb.texture = texture->driver_id;
+			tb.src_access = RDD::BARRIER_ACCESS_COPY_WRITE_BIT;
+			tb.prev_layout = p_dst_layout;
+			tb.next_layout = RDD::TEXTURE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			tb.subresources.aspect = texture->barrier_aspect_flags;
+			tb.subresources.mipmap_count = texture->mipmaps;
+			tb.subresources.base_layer = p_layer;
+			tb.subresources.layer_count = 1;
+			transfer_worker->texture_barriers.push_back(tb);
+		}
+
+		_end_transfer_worker(transfer_worker);
+		_submit_transfer_worker(transfer_worker);
+		if (upload_log) {
+			longest_hold_us = MAX(longest_hold_us, OS::get_singleton()->get_ticks_usec() - hold_t0);
+		}
+		_wait_for_transfer_worker(transfer_worker);
+		_release_transfer_worker(transfer_worker);
+
+		if (!last) {
+			// One piece a drawn frame. frames_drawn is the render thread's; a stale read only shortens the wait.
+			const uint64_t seen = ((volatile uint64_t &)frames_drawn);
+			const uint64_t wait_t0 = OS::get_singleton()->get_ticks_usec();
+			while (((volatile uint64_t &)frames_drawn) == seen && OS::get_singleton()->get_ticks_usec() - wait_t0 < 25000) {
+				OS::get_singleton()->delay_usec(250);
+			}
+		}
+	}
+
+	texture->transfer_worker_index = -1;
+
+	if (upload_log && p_data.size() >= 4 * 1024 * 1024) {
+		print_line(vformat("[rd-upload] frame %d texture init %.1f MiB on worker in %d pieces over %d frames, %.1f ms, longest worker hold %.1f ms", (int64_t)frames_drawn,
+				p_data.size() / 1048576.0, (int64_t)pieces.size(), (int64_t)(frames_drawn - frame0), (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0, longest_hold_us / 1000.0));
+	}
+	return OK;
+}
+
 Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, const Vector<uint8_t> &p_data, RDD::TextureLayout p_dst_layout, bool p_immediate_flush) {
 	Texture *texture = texture_owner.get_or_null(p_texture);
 	ERR_FAIL_NULL_V(texture, ERR_INVALID_PARAMETER);
@@ -2614,6 +2836,17 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 	uint32_t pixel_size = get_image_format_pixel_size(texture->format);
 	uint32_t block_size = get_compressed_image_format_block_byte_size(texture->format);
 
+	if (!p_immediate_flush && texture->depth == 1 && render_thread_id != Thread::get_caller_id()) {
+		const uint32_t chunk_bytes = _rd_upload_chunk_bytes();
+		if (chunk_bytes > 0 && (uint32_t)p_data.size() > chunk_bytes) {
+			return _texture_initialize_chunked(texture, p_layer, p_data, p_dst_layout, chunk_bytes);
+		}
+	}
+
+	const bool upload_log = _rd_upload_log() && p_data.size() >= 4 * 1024 * 1024;
+	uint64_t upload_t0 = upload_log ? OS::get_singleton()->get_ticks_usec() : 0;
+	uint64_t upload_t1 = 0;
+
 	// The algorithm operates on two passes, one to figure out the total size the staging buffer will require to allocate and another one where the copy is actually performed.
 	uint32_t staging_worker_offset = 0;
 	uint32_t staging_local_offset = 0;
@@ -2625,6 +2858,9 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 		if (copy_pass) {
 			transfer_worker = _acquire_transfer_worker(staging_local_offset, required_align, staging_worker_offset);
 			texture->transfer_worker_index = transfer_worker->index;
+			if (upload_log) {
+				upload_t1 = OS::get_singleton()->get_ticks_usec();
+			}
 
 			{
 				MutexLock lock(transfer_worker->operations_mutex);
@@ -2723,6 +2959,11 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 			}
 
 			_release_transfer_worker(transfer_worker);
+			if (upload_log) {
+				const uint64_t t2 = OS::get_singleton()->get_ticks_usec();
+				print_line(vformat("[rd-upload] frame %d texture init %.1f MiB on %s: acquire %.1f ms, copy %.1f ms (transfer worker %d)", (int64_t)frames_drawn,
+						p_data.size() / 1048576.0, render_thread_id == Thread::get_caller_id() ? "render thread" : "worker", (upload_t1 - upload_t0) / 1000.0, (t2 - upload_t1) / 1000.0, transfer_worker->index));
+			}
 		}
 	}
 
@@ -7858,8 +8099,13 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
 			}
 
 			uint32_t new_staging_buffer_size = Math::next_power_of_2(expected_buffer_size);
+			const uint64_t create_t0 = _rd_upload_log() ? OS::get_singleton()->get_ticks_usec() : 0;
 			transfer_worker->staging_buffer_size_allocated = new_staging_buffer_size;
 			transfer_worker->staging_buffer = driver->buffer_create(new_staging_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+			if (create_t0) {
+				print_line(vformat("[rd-upload] frame %d transfer worker %d staging buffer made %d MiB in %.1f ms", (int64_t)frames_drawn, transfer_worker->index,
+						new_staging_buffer_size >> 20, (OS::get_singleton()->get_ticks_usec() - create_t0) / 1000.0));
+			}
 		}
 	}
 
@@ -8902,7 +9148,14 @@ void RenderingDevice::_end_frame() {
 	// The command buffer must be copied into a stack variable as the driver workarounds can change the command buffer in use.
 	RDD::CommandBufferID command_buffer = frames[frame].command_buffer;
 	GodotProfileZoneGroupedFirst(_profile_zone, "_submit_transfer_workers");
+	const uint64_t submit_t0 = _rd_upload_log() ? OS::get_singleton()->get_ticks_usec() : 0;
 	_submit_transfer_workers(command_buffer);
+	if (submit_t0) {
+		const uint64_t submit_us = OS::get_singleton()->get_ticks_usec() - submit_t0;
+		if (submit_us > 1000) {
+			print_line(vformat("[rd-upload] frame %d end of frame: transfer submit %.1f ms", (int64_t)frames_drawn, submit_us / 1000.0));
+		}
+	}
 	GodotProfileZoneGrouped(_profile_zone, "_submit_transfer_barriers");
 	_submit_transfer_barriers(command_buffer);
 
