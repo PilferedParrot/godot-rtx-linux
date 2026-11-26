@@ -1320,6 +1320,8 @@ public:
 	};
 
 	RID raytracing_pipeline_create(Span<PipelineShader> p_raygen_shaders, Span<PipelineShader> p_miss_shaders, Span<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth);
+	// Compiles one hit group into the driver's cache ahead of raytracing_pipeline_create (any thread; 0036).
+	bool raytracing_hit_group_prepare(const HitGroup &p_hit_group, RID p_layout_defining_shader, uint32_t p_max_trace_recursion_depth);
 	bool raytracing_pipeline_is_valid(RID p_pipeline);
 
 	void update_pipeline_cache(bool p_closing = false);

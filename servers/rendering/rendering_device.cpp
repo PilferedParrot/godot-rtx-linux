@@ -5639,6 +5639,45 @@ bool RenderingDevice::compute_pipeline_is_valid(RID p_pipeline) {
 	return compute_pipeline_owner.owns(p_pipeline);
 }
 
+bool RenderingDevice::raytracing_hit_group_prepare(const HitGroup &p_hit_group, RID p_layout_defining_shader, uint32_t p_max_trace_recursion_depth) {
+	LocalVector<RDD::PipelineShader> shaders;
+	RDD::HitGroup rdd_hit_group;
+	RDD::ShaderID layout_driver_id;
+	{
+		_THREAD_SAFE_METHOD_
+
+		auto _add = [&](const PipelineShader &p_shader, ShaderStage p_stage) -> uint32_t {
+			Shader *shader = shader_owner.get_or_null(p_shader.shader);
+			ERR_FAIL_NULL_V(shader, UINT32_MAX);
+			ERR_FAIL_COND_V(shader->pipeline_type != PIPELINE_TYPE_RAYTRACING, UINT32_MAX);
+			ERR_FAIL_COND_V(!(shader->stages_bits & (1 << p_stage)), UINT32_MAX);
+			RDD::PipelineShader rdd_shader;
+			rdd_shader.shader = shader->driver_id;
+			rdd_shader.shader_stage = p_stage;
+			rdd_shader.specialization_constants = p_shader.specialization_constants;
+			shaders.push_back(rdd_shader);
+			return shaders.size() - 1;
+		};
+		if (p_hit_group.closest_hit_shader.is_valid()) {
+			rdd_hit_group.closest_hit_shader_index = _add(p_hit_group.closest_hit_shader, SHADER_STAGE_CLOSEST_HIT);
+			ERR_FAIL_COND_V(rdd_hit_group.closest_hit_shader_index == UINT32_MAX, false);
+		}
+		if (p_hit_group.any_hit_shader.is_valid()) {
+			rdd_hit_group.any_hit_shader_index = _add(p_hit_group.any_hit_shader, SHADER_STAGE_ANY_HIT);
+			ERR_FAIL_COND_V(rdd_hit_group.any_hit_shader_index == UINT32_MAX, false);
+		}
+		if (p_hit_group.intersection_shader.is_valid()) {
+			rdd_hit_group.intersection_shader_index = _add(p_hit_group.intersection_shader, SHADER_STAGE_INTERSECTION);
+			ERR_FAIL_COND_V(rdd_hit_group.intersection_shader_index == UINT32_MAX, false);
+		}
+		Shader *layout_shader = shader_owner.get_or_null(p_layout_defining_shader);
+		ERR_FAIL_NULL_V(layout_shader, false);
+		layout_driver_id = layout_shader->driver_id;
+	}
+	// Unlocked: the driver's compile of one hit group, many of them at once on many threads.
+	return driver->raytracing_hit_group_prepare(shaders, rdd_hit_group, p_max_trace_recursion_depth, layout_driver_id);
+}
+
 Error RenderingDevice::_raytracing_pipeline_create_sbt_buffer(RDD::RaytracingPipelineID p_raytracing_pipeline, uint32_t p_raygen_shader_count, uint32_t p_miss_shader_count, Buffer &r_sbt_buffer) {
 	// Ray generation and miss shader group handles are placed next to each other in the same buffer.
 

@@ -35,6 +35,7 @@
 #include "core/io/file_access.h"
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -418,15 +419,41 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	};
 	LocalVector<SlotInput> slots;
 
+	// Per slot, written by the compile elements under result_mutex (0036).
+	Mutex result_mutex;
 	LocalVector<RID> new_per_hg_shaders;
 	LocalVector<bool> new_ready_mask;
-	RID new_pipeline;
+
+	// Slots still to compile; each group element takes the most-wanted one left.
+	Mutex take_mutex;
+	LocalVector<uint32_t> to_compile;
+
+	// Pipelines linked so far, oldest first; the render thread installs the newest and frees the rest.
+	struct Publish {
+		RID pipeline;
+		LocalVector<bool> ready_mask;
+	};
+	Mutex publish_mutex;
+	LocalVector<Publish> publishes;
+	LocalVector<bool> installed; // Render thread only: new_per_hg_shaders[i] now belongs to the bundle.
+
+	// For the log.
+	uint64_t start_usec = 0;
+	SafeNumeric<uint64_t> glslang_usec;
+	SafeNumeric<uint64_t> driver_usec;
+	uint32_t threads = 1;
+	uint32_t compile_count = 0;
+
 	bool failed = false;
 	String error;
 
 	SafeFlag abort_requested;
 	SafeFlag done;
-	WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
+	// The lane and its compile threads are threads of their own, not WorkerThreadPool tasks (0036): a hit group's
+	// driver compile takes 1 to 3 s, and on the pool it held threads the frame's cull and planning tasks and the
+	// game's builds were queued behind (and the lane itself sat in the low-priority queue behind the game's builds).
+	Thread *lane_thread = nullptr;
+	SafeNumeric<uint32_t> compile_threads_running;
 };
 
 void SceneShaderRaytracing::_strip_texture_globals(String &r_globals, const String &p_tex_name) {
@@ -690,18 +717,16 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	if (p_slot_index >= hit_group_slots.size()) {
 		return false;
 	}
+	bool ready = false;
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	if (it == pipeline_bundles.end()) {
-		return false;
+	if (it != pipeline_bundles.end()) {
+		const PipelineBundle &b = it->value;
+		ready = p_slot_index < b.live_hg_count && p_slot_index < b.live_ready_mask.size() && b.live_ready_mask[p_slot_index];
 	}
-	const PipelineBundle &b = it->value;
-	if (p_slot_index >= b.live_hg_count) {
-		return false;
+	if (!ready && p_slot_index < SLOT_DEMAND_CAPACITY) {
+		slot_demand[p_slot_index].increment(); // A surface left out for want of this slot: compile it sooner.
 	}
-	if (p_slot_index >= b.live_ready_mask.size()) {
-		return false;
-	}
-	return b.live_ready_mask[p_slot_index];
+	return ready;
 }
 
 bool SceneShaderRaytracing::is_compiling() {
@@ -1159,10 +1184,12 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 		return it->value;
 	}
 
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	if (!_ensure_variant_compile_context(p_rt_flags)) {
 		WARN_PRINT(vformat("RT: Failed to build base compile context for variant 0x%x.", p_rt_flags));
 		return EMPTY_BUNDLE;
 	}
+	const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
 
 	PipelineBundle &bundle = pipeline_bundles[p_rt_flags];
 	_bundle_resize_for_slots(bundle);
@@ -1171,6 +1198,9 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 	if (!_build_initial_bundle(p_rt_flags, bundle)) {
 		return EMPTY_BUNDLE;
 	}
+	const uint64_t t2 = OS::get_singleton()->get_ticks_usec();
+	print_line(vformat("RT pipeline [flags=0x%x]: base shaders %d ms, first pipeline (default hit group) %d ms, on the render thread, done at %.2f s of the run.",
+			p_rt_flags, int((t1 - t0) / 1000), int((t2 - t1) / 1000), t2 / 1000000.0));
 	if (hit_group_slots.size() > 1) {
 		bundle.dirty = true;
 	}
@@ -1275,6 +1305,14 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 
 	uint32_t slot_count = (uint32_t)hit_group_slots.size();
 	task->slots.resize(slot_count);
+	task->new_per_hg_shaders.resize(slot_count);
+	task->new_ready_mask.resize(slot_count);
+	task->installed.resize(slot_count);
+	for (uint32_t i = 0; i < slot_count; i++) {
+		task->new_per_hg_shaders[i] = RID();
+		task->new_ready_mask[i] = false;
+		task->installed[i] = false;
+	}
 
 	task->slots[0].existing_per_hg_shader = RID();
 	task->slots[0].needs_compile = false;
@@ -1413,154 +1451,144 @@ void SceneShaderRaytracing::_build_pipeline_worker_static(void *p_userdata) {
 	}
 }
 
-void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
-	auto check_abort = [p_task]() {
-		return p_task->abort_requested.is_set();
-	};
-	auto finish = [p_task]() {
-		p_task->done.set();
-	};
-
-	uint32_t n = (uint32_t)p_task->slots.size();
-	p_task->new_per_hg_shaders.resize(n);
-	p_task->new_ready_mask.resize(n);
-
-	LocalVector<RID> created_here;
-	auto cleanup_created = [&]() {
-		for (const RID &r : created_here) {
-			if (r.is_valid()) {
-				RD::get_singleton()->free_rid(r);
-			}
-		}
-		created_here.clear();
-		for (uint32_t i = 0; i < n; i++) {
-			if (p_task->slots[i].existing_per_hg_shader.is_null()) {
-				p_task->new_per_hg_shaders[i] = RID();
-			}
-		}
-	};
-
-	if (n > 0) {
-		p_task->new_per_hg_shaders[0] = RID();
-		p_task->new_ready_mask[0] = true;
+void SceneShaderRaytracing::_compile_thread_static(void *p_userdata) {
+	PipelineBuildTask *t = static_cast<PipelineBuildTask *>(p_userdata);
+	while (_compile_slot_group_static(p_userdata, 0)) {
 	}
+	t->compile_threads_running.decrement();
+}
 
+bool SceneShaderRaytracing::_compile_slot_group_static(void *p_userdata, uint32_t /*p_index*/) {
+	PipelineBuildTask *t = static_cast<PipelineBuildTask *>(p_userdata);
+	SceneShaderRaytracing *self = singleton;
+	uint32_t slot = UINT32_MAX;
+	{
+		// Not the element's own index: the slot most wanted by the frames so far, ties in slot order.
+		MutexLock lock(t->take_mutex);
+		int best = -1;
+		uint32_t best_demand = 0;
+		for (uint32_t k = 0; k < t->to_compile.size(); k++) {
+			const uint32_t s = t->to_compile[k];
+			const uint32_t d = (self && s < SLOT_DEMAND_CAPACITY) ? self->slot_demand[s].get() : 0;
+			if (best < 0 || d > best_demand) {
+				best = (int)k;
+				best_demand = d;
+			}
+		}
+		if (best >= 0) {
+			slot = t->to_compile[best];
+			t->to_compile.remove_at(best);
+		}
+	}
+	if (slot == UINT32_MAX || !self || t->abort_requested.is_set()) {
+		return false;
+	}
+	self->_compile_slot(t, slot);
+	return true;
+}
+
+// One custom hit group: GLSL to SPIR-V, the shader, and the driver's compile of its hit group library, on any
+// thread, many at once (before 0036 all of this ran in turn on one lane under spirv_compile_mutex).
+void SceneShaderRaytracing::_compile_slot(PipelineBuildTask *p_task, uint32_t i) {
+	const PipelineBuildTask::SlotInput &si = p_task->slots[i];
+	auto fail = [p_task, i]() {
+		MutexLock lock(p_task->result_mutex);
+		p_task->new_per_hg_shaders[i] = RID();
+		p_task->new_ready_mask[i] = false;
+	};
+
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	String error;
-	for (uint32_t i = 1; i < n; i++) {
-		if (check_abort()) {
-			cleanup_created();
-			p_task->failed = true;
-			finish();
-			return;
-		}
+	Vector<RD::ShaderStageSPIRVData> custom_stages = p_task->base_non_hit_stages;
 
-		const PipelineBuildTask::SlotInput &si = p_task->slots[i];
-
-		if (si.existing_per_hg_shader.is_valid()) {
-			p_task->new_per_hg_shaders[i] = si.existing_per_hg_shader;
-			p_task->new_ready_mask[i] = true;
-			continue;
-		}
-		if (!si.needs_compile) {
-			p_task->new_per_hg_shaders[i] = RID();
-			p_task->new_ready_mask[i] = false;
-			continue;
-		}
-
-		Vector<RD::ShaderStageSPIRVData> custom_stages = p_task->base_non_hit_stages;
-
-		Vector<uint8_t> ch_spirv;
-		{
-			MutexLock lock(spirv_compile_mutex);
-			ch_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-					RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, RD::SHADER_LANGUAGE_GLSL, &error);
-		}
-		if (ch_spirv.is_empty()) {
-			_dump_failed_shader(si.ch_src, vformat("hg%d_v%x_closest_hit", i, p_task->rt_flags), error);
-			p_task->new_per_hg_shaders[i] = RID();
-			p_task->new_ready_mask[i] = false;
-			continue;
-		}
-		{
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_CLOSEST_HIT;
-			sd.spirv = ch_spirv;
-			custom_stages.push_back(sd);
-		}
-
-		if (!si.ah_src.is_empty()) {
-			Vector<uint8_t> ah_spirv;
-			{
-				MutexLock lock(spirv_compile_mutex);
-				ah_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-						RD::SHADER_STAGE_ANY_HIT, si.ah_src, RD::SHADER_LANGUAGE_GLSL, &error);
-			}
-			if (ah_spirv.is_empty()) {
-				_dump_failed_shader(si.ah_src, vformat("hg%d_v%x_any_hit", i, p_task->rt_flags), error);
-				p_task->new_per_hg_shaders[i] = RID();
-				p_task->new_ready_mask[i] = false;
-				continue;
-			}
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
-			sd.spirv = ah_spirv;
-			custom_stages.push_back(sd);
-		} else if (p_task->base_any_hit_valid) {
-			custom_stages.push_back(p_task->base_any_hit_stage);
-		}
-
-		if (si.is_procedural && !si.is_src.is_empty()) {
-			Vector<uint8_t> is_spirv;
-			{
-				MutexLock lock(spirv_compile_mutex);
-				is_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-						RD::SHADER_STAGE_INTERSECTION, si.is_src, RD::SHADER_LANGUAGE_GLSL, &error);
-			}
-			if (is_spirv.is_empty()) {
-				_dump_failed_shader(si.is_src, vformat("hg%d_v%x_intersection", i, p_task->rt_flags), error);
-				p_task->new_per_hg_shaders[i] = RID();
-				p_task->new_ready_mask[i] = false;
-				continue;
-			}
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_INTERSECTION;
-			sd.spirv = is_spirv;
-			custom_stages.push_back(sd);
-		}
-
-		Vector<uint8_t> binary;
-		{
-			MutexLock lock(spirv_compile_mutex);
-			binary = RD::get_singleton()->shader_compile_binary_from_spirv(
-					custom_stages, vformat("RT_hg%d_v%x", i, p_task->rt_flags));
-		}
-		if (binary.is_empty()) {
-			p_task->new_per_hg_shaders[i] = RID();
-			p_task->new_ready_mask[i] = false;
-			continue;
-		}
-
-		RID rid = RD::get_singleton()->shader_create_from_bytecode(binary);
-		if (!rid.is_valid()) {
-			p_task->new_per_hg_shaders[i] = RID();
-			p_task->new_ready_mask[i] = false;
-			continue;
-		}
-		RD::get_singleton()->set_resource_name(rid, vformat("RT hit group shader [hg=%d, flags=0x%x]", i, p_task->rt_flags));
-		p_task->new_per_hg_shaders[i] = rid;
-		p_task->new_ready_mask[i] = true;
-		created_here.push_back(rid);
-	}
-
-	if (check_abort()) {
-		cleanup_created();
-		p_task->failed = true;
-		finish();
+	Vector<uint8_t> ch_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
+			RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, RD::SHADER_LANGUAGE_GLSL, &error);
+	if (ch_spirv.is_empty()) {
+		_dump_failed_shader(si.ch_src, vformat("hg%d_v%x_closest_hit", i, p_task->rt_flags), error);
+		fail();
 		return;
 	}
+	{
+		RD::ShaderStageSPIRVData sd;
+		sd.shader_stage = RD::SHADER_STAGE_CLOSEST_HIT;
+		sd.spirv = ch_spirv;
+		custom_stages.push_back(sd);
+	}
 
-	// raytracing_pipeline_create() internally caches per-hit-group library pipelines by content
-	// (shader identity), so an unchanged hit group here is a cheap cache hit, not a recompile.
+	if (!si.ah_src.is_empty()) {
+		Vector<uint8_t> ah_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
+				RD::SHADER_STAGE_ANY_HIT, si.ah_src, RD::SHADER_LANGUAGE_GLSL, &error);
+		if (ah_spirv.is_empty()) {
+			_dump_failed_shader(si.ah_src, vformat("hg%d_v%x_any_hit", i, p_task->rt_flags), error);
+			fail();
+			return;
+		}
+		RD::ShaderStageSPIRVData sd;
+		sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
+		sd.spirv = ah_spirv;
+		custom_stages.push_back(sd);
+	} else if (p_task->base_any_hit_valid) {
+		custom_stages.push_back(p_task->base_any_hit_stage);
+	}
+
+	if (si.is_procedural && !si.is_src.is_empty()) {
+		Vector<uint8_t> is_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
+				RD::SHADER_STAGE_INTERSECTION, si.is_src, RD::SHADER_LANGUAGE_GLSL, &error);
+		if (is_spirv.is_empty()) {
+			_dump_failed_shader(si.is_src, vformat("hg%d_v%x_intersection", i, p_task->rt_flags), error);
+			fail();
+			return;
+		}
+		RD::ShaderStageSPIRVData sd;
+		sd.shader_stage = RD::SHADER_STAGE_INTERSECTION;
+		sd.spirv = is_spirv;
+		custom_stages.push_back(sd);
+	}
+
+	Vector<uint8_t> binary = RD::get_singleton()->shader_compile_binary_from_spirv(
+			custom_stages, vformat("RT_hg%d_v%x", i, p_task->rt_flags));
+	if (binary.is_empty()) {
+		fail();
+		return;
+	}
+	RID rid = RD::get_singleton()->shader_create_from_bytecode(binary);
+	if (!rid.is_valid()) {
+		fail();
+		return;
+	}
+	RD::get_singleton()->set_resource_name(rid, vformat("RT hit group shader [hg=%d, flags=0x%x]", i, p_task->rt_flags));
+	const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
+
+	// The driver's compile of this hit group, here and now, so the pipeline create only links (cached by content).
+	RD::PipelineShader base_ps = { p_task->base_shader, p_task->spec_constants };
+	RD::PipelineShader custom_ps = { rid, p_task->spec_constants };
+	RD::HitGroup hg;
+	hg.closest_hit_shader = custom_ps;
+	hg.any_hit_shader = si.has_custom_any_hit ? custom_ps : base_ps;
+	if (si.is_procedural) {
+		hg.intersection_shader = custom_ps;
+	}
+	RD::get_singleton()->raytracing_hit_group_prepare(hg, p_task->base_shader, RT_MAX_RECURSION_DEPTH);
+	const uint64_t t2 = OS::get_singleton()->get_ticks_usec();
+	p_task->glslang_usec.add(t1 - t0);
+	p_task->driver_usec.add(t2 - t1);
+
+	MutexLock lock(p_task->result_mutex);
+	p_task->new_per_hg_shaders[i] = rid;
+	p_task->new_ready_mask[i] = true;
+}
+
+// Links a pipeline of every hit group ready so far (the rest empty) and queues it for the render thread.
+bool SceneShaderRaytracing::_link_publish(PipelineBuildTask *p_task) {
+	const uint32_t n = (uint32_t)p_task->slots.size();
+	PipelineBuildTask::Publish pub;
+	LocalVector<RID> shaders;
+	{
+		MutexLock lock(p_task->result_mutex);
+		pub.ready_mask = p_task->new_ready_mask;
+		shaders = p_task->new_per_hg_shaders;
+	}
+
 	RD::PipelineShader base_ps = { p_task->base_shader, p_task->spec_constants };
 	RD::HitGroup hg0_default;
 	hg0_default.closest_hit_shader = base_ps;
@@ -1573,12 +1601,15 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	LocalVector<RD::HitGroup> hit_groups;
 	hit_groups.resize(n + 1);
 	hit_groups[0] = hg0_default;
+	uint32_t ready = 0;
 	for (uint32_t i = 1; i < n; i++) {
-		if (!p_task->new_ready_mask[i] || p_task->new_per_hg_shaders[i].is_null()) {
+		if (!pub.ready_mask[i] || shaders[i].is_null()) {
+			pub.ready_mask[i] = false;
 			hit_groups[i] = empty_hg;
 			continue;
 		}
-		RD::PipelineShader custom_ps = { p_task->new_per_hg_shaders[i], p_task->spec_constants };
+		ready++;
+		RD::PipelineShader custom_ps = { shaders[i], p_task->spec_constants };
 		RD::HitGroup hg;
 		hg.closest_hit_shader = custom_ps;
 		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_ps;
@@ -1589,70 +1620,162 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	}
 	hit_groups[n] = empty_hg;
 
-	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	// raytracing_pipeline_create() caches each hit group's library (and raygen + miss) by content: a group
+	// compiled by _compile_slot() or by an earlier publish is a cache hit, so this is a link.
+	RID pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
 			RT_MAX_RECURSION_DEPTH);
-	if (new_pipeline.is_null()) {
-		cleanup_created();
-		p_task->failed = true;
-		p_task->error = "raytracing_pipeline_create returned null";
-		finish();
-		return;
+	const uint64_t t1 = OS::get_singleton()->get_ticks_usec();
+	if (pipeline.is_null()) {
+		return false;
 	}
-	p_task->new_pipeline = new_pipeline;
-	finish();
+	print_line(vformat("RT hit groups [flags=0x%x]: %d of %d custom live, %d ms after the lane began (link %d ms).",
+			p_task->rt_flags, ready, n > 0 ? n - 1 : 0, int((t1 - p_task->start_usec) / 1000), int((t1 - t0) / 1000)));
+	pub.pipeline = pipeline;
+	MutexLock lock(p_task->publish_mutex);
+	p_task->publishes.push_back(pub);
+	return true;
 }
 
-void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) {
-	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_task->rt_flags);
-	if (bit == pipeline_bundles.end()) {
-		for (uint32_t i = 0; i < p_task->slots.size(); i++) {
-			if (p_task->slots[i].existing_per_hg_shader.is_null() &&
-					i < p_task->new_per_hg_shaders.size() &&
-					p_task->new_per_hg_shaders[i].is_valid()) {
-				RD::get_singleton()->free_rid(p_task->new_per_hg_shaders[i]);
+void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
+	const uint32_t n = (uint32_t)p_task->slots.size();
+	p_task->start_usec = OS::get_singleton()->get_ticks_usec();
+
+	uint32_t ready_at_start = 0;
+	{
+		MutexLock lock(p_task->result_mutex);
+		if (n > 0) {
+			p_task->new_ready_mask[0] = true;
+		}
+		for (uint32_t i = 1; i < n; i++) {
+			const PipelineBuildTask::SlotInput &si = p_task->slots[i];
+			if (si.existing_per_hg_shader.is_valid()) {
+				p_task->new_per_hg_shaders[i] = si.existing_per_hg_shader;
+				p_task->new_ready_mask[i] = true;
+				ready_at_start++;
+			} else if (si.needs_compile) {
+				p_task->to_compile.push_back(i);
 			}
 		}
-		if (p_task->new_pipeline.is_valid()) {
-			RD::get_singleton()->free_rid(p_task->new_pipeline);
+	}
+	p_task->compile_count = p_task->to_compile.size();
+	print_line(vformat("RT lane [flags=0x%x]: began at %.2f s of the run, %d hit groups to compile, %d ready.", p_task->rt_flags,
+			p_task->start_usec / 1000000.0, p_task->compile_count, ready_at_start));
+
+	if (p_task->compile_count > 0 && !p_task->abort_requested.is_set()) {
+		// Half the machine's logical processors (one a core on SMT machines), so the render thread, the frame's
+		// pool tasks and the game's builds keep theirs. GODOT_RT_HG_THREADS=<n> sets it (1: one at a time, as
+		// before 0036). GODOT_RT_HG_BATCH_MS=<ms> is the least time between published links.
+		static const int env_threads = OS::get_singleton()->get_environment("GODOT_RT_HG_THREADS").to_int();
+		static const int env_batch_ms = OS::get_singleton()->has_environment("GODOT_RT_HG_BATCH_MS") ? OS::get_singleton()->get_environment("GODOT_RT_HG_BATCH_MS").to_int() : 250;
+		const int max_threads = env_threads > 0 ? env_threads : MAX(1, OS::get_singleton()->get_processor_count() / 2);
+		p_task->threads = (uint32_t)MIN((int)p_task->compile_count, max_threads);
+		const uint64_t batch_usec = (uint64_t)MAX(0, env_batch_ms) * 1000;
+
+		LocalVector<Thread *> compile_threads;
+		p_task->compile_threads_running.set(p_task->threads);
+		for (uint32_t k = 0; k < p_task->threads; k++) {
+			Thread *thread = memnew(Thread);
+			thread->start(&SceneShaderRaytracing::_compile_thread_static, p_task);
+			compile_threads.push_back(thread);
 		}
+
+		uint64_t last_publish = p_task->start_usec;
+		uint32_t published_ready = ready_at_start;
+		while (p_task->compile_threads_running.get() > 0) {
+			OS::get_singleton()->delay_usec(2000);
+			if (p_task->abort_requested.is_set()) {
+				continue; // Elements still running finish their slot; the rest return at once.
+			}
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			if (now - last_publish < batch_usec) {
+				continue;
+			}
+			uint32_t ready_now = 0;
+			{
+				MutexLock lock(p_task->result_mutex);
+				for (uint32_t i = 1; i < n; i++) {
+					ready_now += p_task->new_ready_mask[i] ? 1 : 0;
+				}
+			}
+			if (ready_now > published_ready) {
+				// A batch: what is ready goes live now, the rest keeps compiling.
+				_link_publish(p_task);
+				published_ready = ready_now;
+				last_publish = OS::get_singleton()->get_ticks_usec();
+			}
+		}
+		for (Thread *thread : compile_threads) {
+			thread->wait_to_finish();
+			memdelete(thread);
+		}
+	}
+
+	if (p_task->abort_requested.is_set()) {
+		p_task->failed = true;
+		p_task->done.set();
+		return;
+	}
+
+	if (p_task->compile_count > 0) {
+		print_line(vformat("RT hit groups [flags=0x%x]: compiled %d on %d threads in %d ms (GLSL to SPIR-V %d ms, driver %d ms, summed over threads).",
+				p_task->rt_flags, p_task->compile_count, p_task->threads, int((OS::get_singleton()->get_ticks_usec() - p_task->start_usec) / 1000),
+				int(p_task->glslang_usec.get() / 1000), int(p_task->driver_usec.get() / 1000)));
+	}
+	if (!_link_publish(p_task)) {
+		p_task->failed = true;
+		p_task->error = "raytracing_pipeline_create returned null";
+	}
+	p_task->done.set();
+}
+
+// Render thread: makes the newest published pipeline live, with the hit groups it holds.
+void SceneShaderRaytracing::_install_publishes(PipelineBuildTask *p_task) {
+	LocalVector<PipelineBuildTask::Publish> pubs;
+	{
+		MutexLock lock(p_task->publish_mutex);
+		pubs = p_task->publishes;
+		p_task->publishes.clear();
+	}
+	if (pubs.is_empty()) {
+		return;
+	}
+	// Each batch holds every group of the ones before it: only the newest is installed.
+	for (uint32_t k = 0; k + 1 < pubs.size(); k++) {
+		RD::get_singleton()->free_rid(pubs[k].pipeline);
+	}
+	PipelineBuildTask::Publish &pub = pubs[pubs.size() - 1];
+
+	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_task->rt_flags);
+	if (bit == pipeline_bundles.end()) {
+		RD::get_singleton()->free_rid(pub.pipeline);
 		return;
 	}
 	PipelineBundle &bundle = bit->value;
 	_bundle_resize_for_slots(bundle);
 
-	if (p_task->failed) {
-		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s",
-				p_task->rt_flags, p_task->error));
-		return;
-	}
-
-	// Install worker outputs into bundle arrays.
-	uint32_t n = (uint32_t)p_task->slots.size();
-	for (uint32_t i = 1; i < n; i++) {
-		const PipelineBuildTask::SlotInput &si = p_task->slots[i];
-		if (i >= bundle.per_hg_shaders.size()) {
-			break;
-		}
-		if (si.existing_per_hg_shader.is_valid()) {
-			continue;
-		}
-		if (si.needs_compile && i < p_task->new_per_hg_shaders.size() && p_task->new_per_hg_shaders[i].is_valid()) {
+	const uint32_t n = (uint32_t)p_task->slots.size();
+	{
+		MutexLock lock(p_task->result_mutex);
+		for (uint32_t i = 1; i < n && i < bundle.per_hg_shaders.size(); i++) {
+			if (p_task->installed[i] || !pub.ready_mask[i] || p_task->slots[i].existing_per_hg_shader.is_valid() || p_task->new_per_hg_shaders[i].is_null()) {
+				continue;
+			}
 			bundle.per_hg_shaders[i] = p_task->new_per_hg_shaders[i];
 			bundle.per_hg_states[i] = HGState::Ready;
-		} else if (si.needs_compile) {
-			bundle.per_hg_states[i] = HGState::Failed;
+			p_task->installed[i] = true;
 		}
 	}
 
 	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
 	uint32_t sbt_size = MAX(n, HIT_SBT_CAPACITY);
 
-	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
+	RID new_sbt = RD::get_singleton()->hit_sbt_create(pub.pipeline, sbt_size);
 	if (new_sbt.is_null()) {
 		WARN_PRINT(vformat("RT: hit_sbt_create failed for variant 0x%x.", p_task->rt_flags));
-		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		RD::get_singleton()->free_rid(pub.pipeline);
 		return;
 	}
 	RD::get_singleton()->set_resource_name(new_sbt, String("RT Hit SBT [flags=") + itos(p_task->rt_flags) + "]");
@@ -1661,7 +1784,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	if (!sbt_range) {
 		WARN_PRINT(vformat("RT: hit_sbt_range_alloc failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(new_sbt);
-		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		RD::get_singleton()->free_rid(pub.pipeline);
 		return;
 	}
 
@@ -1679,17 +1802,62 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	if (bundle.pipeline.is_valid()) {
 		RD::get_singleton()->free_rid(bundle.pipeline);
 	}
-	RD::get_singleton()->set_resource_name(p_task->new_pipeline, String("RT Pipeline [flags=") + itos(p_task->rt_flags) + "]");
-	bundle.pipeline = p_task->new_pipeline;
+	RD::get_singleton()->set_resource_name(pub.pipeline, String("RT Pipeline [flags=") + itos(p_task->rt_flags) + "]");
+	bundle.pipeline = pub.pipeline;
 	bundle.hit_sbt = new_sbt;
 	bundle.live_hg_count = n;
-	bundle.live_ready_mask = p_task->new_ready_mask;
+	bundle.live_ready_mask = pub.ready_mask;
 	ready_version++;
+}
+
+// Frees what a task made and no bundle took: pipelines not installed, hit group shaders not installed.
+void SceneShaderRaytracing::_free_task_outputs(PipelineBuildTask *p_task) {
+	{
+		MutexLock lock(p_task->publish_mutex);
+		for (const PipelineBuildTask::Publish &pub : p_task->publishes) {
+			if (pub.pipeline.is_valid()) {
+				RD::get_singleton()->free_rid(pub.pipeline);
+			}
+		}
+		p_task->publishes.clear();
+	}
+	MutexLock lock(p_task->result_mutex);
+	for (uint32_t i = 1; i < p_task->slots.size(); i++) {
+		if (!p_task->installed[i] && p_task->slots[i].existing_per_hg_shader.is_null() && p_task->new_per_hg_shaders[i].is_valid()) {
+			RD::get_singleton()->free_rid(p_task->new_per_hg_shaders[i]);
+			p_task->new_per_hg_shaders[i] = RID();
+		}
+	}
+}
+
+void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) {
+	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_task->rt_flags);
+	if (bit == pipeline_bundles.end()) {
+		_free_task_outputs(p_task);
+		return;
+	}
+	if (p_task->failed) {
+		// The batches already live stay live; what the failed link held is freed and compiled again next time.
+		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s", p_task->rt_flags, p_task->error));
+	}
+	_install_publishes(p_task);
+
+	PipelineBundle &bundle = bit->value;
+	_bundle_resize_for_slots(bundle);
+	if (!p_task->failed) {
+		const uint32_t n = (uint32_t)p_task->slots.size();
+		for (uint32_t i = 1; i < n && i < bundle.per_hg_states.size(); i++) {
+			if (p_task->slots[i].needs_compile && !p_task->installed[i]) {
+				bundle.per_hg_states[i] = HGState::Failed;
+			}
+		}
+	}
+	_free_task_outputs(p_task);
 }
 
 // Single-lane rebuild dispatcher. No queue: the next dirty bundle IS the target, re-read fresh
 // every time the lane has capacity (lane just finished, or a new frame polls in) — never a stale
-// pre-built task waiting in line behind others.
+// pre-built task waiting in line behind others. Within a task the hit groups compile in parallel (0036).
 
 void SceneShaderRaytracing::_start_next_build_if_idle() {
 	MutexLock lock(compile_lane.mutex);
@@ -1705,9 +1873,8 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			kv.value.dirty = false;
 			compile_lane.to_be_built = task;
 			if (async_compilation_enabled) {
-				task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
-						&SceneShaderRaytracing::_build_pipeline_worker_static, task, /*high_priority=*/false,
-						"RT Pipeline Build");
+				task->lane_thread = memnew(Thread);
+				task->lane_thread->start(&SceneShaderRaytracing::_build_pipeline_worker_static, task);
 			}
 			// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
 		}
@@ -1717,22 +1884,33 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 
 void SceneShaderRaytracing::drain_completed_compiles() {
 	while (true) {
-		PipelineBuildTask *finished = nullptr;
+		PipelineBuildTask *task = nullptr;
+		bool finished = false;
 		{
 			MutexLock lock(compile_lane.mutex);
-			if (compile_lane.to_be_built && compile_lane.to_be_built->done.is_set()) {
-				finished = compile_lane.to_be_built;
+			task = compile_lane.to_be_built;
+			if (task && task->done.is_set()) {
+				finished = true;
 				compile_lane.to_be_built = nullptr;
 			}
 		}
-		if (!finished) {
+		if (!task) {
 			break;
 		}
-		if (finished->worker_id != WorkerThreadPool::INVALID_TASK_ID) {
-			WorkerThreadPool::get_singleton()->wait_for_task_completion(finished->worker_id);
+		if (!finished) {
+			// Still compiling: make live whatever batch it has linked since the last frame.
+			if (task->lane_thread != nullptr) {
+				_install_publishes(task);
+			}
+			break;
 		}
-		_finalize_pipeline_build(finished);
-		memdelete(finished);
+		if (task->lane_thread != nullptr) {
+			task->lane_thread->wait_to_finish();
+			memdelete(task->lane_thread);
+			task->lane_thread = nullptr;
+		}
+		_finalize_pipeline_build(task);
+		memdelete(task);
 
 		// Immediately pick up whatever's dirty now, rather than waiting for next frame's poll.
 		_start_next_build_if_idle();
@@ -1744,7 +1922,7 @@ void SceneShaderRaytracing::_drain_lane_inline_main_thread() {
 		PipelineBuildTask *t = nullptr;
 		{
 			MutexLock lock(compile_lane.mutex);
-			if (compile_lane.to_be_built && compile_lane.to_be_built->worker_id == WorkerThreadPool::INVALID_TASK_ID) {
+			if (compile_lane.to_be_built && compile_lane.to_be_built->lane_thread == nullptr) {
 				t = compile_lane.to_be_built;
 			}
 		}
@@ -1772,12 +1950,12 @@ void SceneShaderRaytracing::_join_lane_for_shutdown() {
 
 	if (to_be_built) {
 		to_be_built->abort_requested.set();
-		if (to_be_built->worker_id != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()) {
-			WorkerThreadPool::get_singleton()->wait_for_task_completion(to_be_built->worker_id);
+		if (to_be_built->lane_thread != nullptr) {
+			to_be_built->lane_thread->wait_to_finish();
+			memdelete(to_be_built->lane_thread);
+			to_be_built->lane_thread = nullptr;
 		}
-		if (to_be_built->new_pipeline.is_valid()) {
-			RD::get_singleton()->free_rid(to_be_built->new_pipeline);
-		}
+		_free_task_outputs(to_be_built);
 		memdelete(to_be_built);
 	}
 }
