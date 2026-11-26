@@ -6694,18 +6694,79 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 		own_miss_indices.push_back(_remap(p_miss_shader_indices[i]));
 	}
 
-	LocalVector<RaytracingPipelineID> libraries;
-	libraries.resize(p_hit_groups.size());
-	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-		libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
-		if (!libraries[i]) {
-			return RaytracingPipelineID();
-		}
+	// 0036: raygen and miss go in a library of their own too (cached by content), placed first so the group order
+	// is the one the own groups had (raygen, miss, then the hit groups). The link then compiles nothing: before,
+	// every relink of the hit groups compiled the path tracer's raygen again. GODOT_RT_GENERAL_LIBRARY=0: as before.
+	static const bool general_library = OS::get_singleton()->get_environment("GODOT_RT_GENERAL_LIBRARY") != "0";
+	RaytracingPipelineID general_lib;
+	if (general_library && own_raygen_indices.size() == 1 && own_miss_indices.size() <= 1) {
+		general_lib = _rt_get_or_build_general_library(own_shaders, own_raygen_indices, own_miss_indices, p_max_trace_recursion_depth, p_layout_defining_shader);
 	}
 
+	LocalVector<RaytracingPipelineID> libraries;
+	libraries.reserve(p_hit_groups.size() + 1);
+	if (general_lib) {
+		libraries.push_back(general_lib);
+	}
+	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+		RaytracingPipelineID lib = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+		if (!lib) {
+			return RaytracingPipelineID();
+		}
+		libraries.push_back(lib);
+	}
+
+	if (general_lib) {
+		return _rt_pipeline_link(VectorView<PipelineShader>(), VectorView<uint32_t>(), VectorView<uint32_t>(), VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
+	}
 	return _rt_pipeline_link(own_shaders, own_raygen_indices, own_miss_indices, VectorView<HitGroup>(), libraries, p_max_trace_recursion_depth, p_layout_defining_shader);
 #else
 	return RaytracingPipelineID();
+#endif
+}
+
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_library(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+	auto _sub = [&](uint32_t p_index) -> RTHitGroupLibraryKey::Sub {
+		RTHitGroupLibraryKey::Sub sub;
+		const PipelineShader &shader = p_shaders[p_index];
+		sub.shader_id = shader.shader.id;
+		sub.specialization_constants.resize(shader.specialization_constants.size());
+		for (uint32_t i = 0; i < shader.specialization_constants.size(); i++) {
+			sub.specialization_constants.write[i] = shader.specialization_constants[i];
+		}
+		return sub;
+	};
+	// The key's three parts are raygen, miss and nothing here; the cache is apart from the hit groups'.
+	RTHitGroupLibraryKey key;
+	key.closest_hit = _sub(p_raygen_shader_indices[0]);
+	if (p_miss_shader_indices.size()) {
+		key.any_hit = _sub(p_miss_shader_indices[0]);
+	}
+	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	{
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		RaytracingPipelineID *cached = rt_general_library_cache.getptr(key);
+		if (cached) {
+			return *cached;
+		}
+	}
+	RaytracingPipelineID lib = _rt_pipeline_link(p_shaders, p_raygen_shader_indices, p_miss_shader_indices, VectorView<HitGroup>(), VectorView<RaytracingPipelineID>(), p_max_trace_recursion_depth, p_layout_defining_shader, true);
+	if (lib) {
+		MutexLock lock(rt_hit_group_library_cache_mutex);
+		RaytracingPipelineID *existing = rt_general_library_cache.getptr(key);
+		if (existing) {
+			return *existing;
+		}
+		rt_general_library_cache[key] = lib;
+	}
+	return lib;
+}
+
+bool RenderingDeviceDriverVulkan::raytracing_hit_group_prepare(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+#if VULKAN_RAYTRACING_ENABLED
+	return bool(_rt_get_or_build_hit_group_library(p_shaders, p_hit_group, p_max_trace_recursion_depth, p_layout_defining_shader));
+#else
+	return false;
 #endif
 }
 
@@ -6791,7 +6852,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 #endif
 }
 
-RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_own_hit_groups, VectorView<RaytracingPipelineID> p_libraries, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
+RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_own_hit_groups, VectorView<RaytracingPipelineID> p_libraries, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader, bool p_as_library) {
 #if VULKAN_RAYTRACING_ENABLED
 	VkPipelineShaderStageCreateInfo *stages = ALLOCA_ARRAY(VkPipelineShaderStageCreateInfo, p_shaders.size());
 
@@ -6889,13 +6950,14 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};
 	pipeline_create_info.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
+	pipeline_create_info.flags = p_as_library ? VK_PIPELINE_CREATE_LIBRARY_BIT_KHR : 0;
 	pipeline_create_info.layout = layout_defining_shader_info->vk_pipeline_layout;
 	pipeline_create_info.stageCount = p_shaders.size();
 	pipeline_create_info.pStages = stages;
 	pipeline_create_info.groupCount = own_group_count;
 	pipeline_create_info.pGroups = shader_groups;
 	pipeline_create_info.maxPipelineRayRecursionDepth = p_max_trace_recursion_depth;
-	pipeline_create_info.pLibraryInfo = &library_info;
+	pipeline_create_info.pLibraryInfo = p_libraries.size() ? &library_info : nullptr;
 	pipeline_create_info.pLibraryInterface = &library_interface;
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h" // IWYU pragma: keep
@@ -551,6 +552,14 @@ private:
 	void _start_next_build_if_idle(); // Picks the next dirty bundle (if any) and starts building it.
 	void _build_pipeline_worker(PipelineBuildTask *p_task);
 	static void _build_pipeline_worker_static(void *p_userdata);
+	// 0036: hit groups compile in parallel (threads of their own, most-wanted first) and the lane
+	// publishes the ready ones in batches; the render thread installs each batch's pipeline as it comes.
+	static bool _compile_slot_group_static(void *p_userdata, uint32_t p_index); // Takes and compiles one slot; false when none is left.
+	static void _compile_thread_static(void *p_userdata);
+	void _compile_slot(PipelineBuildTask *p_task, uint32_t p_slot);
+	bool _link_publish(PipelineBuildTask *p_task);
+	void _install_publishes(PipelineBuildTask *p_task);
+	void _free_task_outputs(PipelineBuildTask *p_task);
 	void _finalize_pipeline_build(PipelineBuildTask *p_task);
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();
@@ -570,7 +579,11 @@ private:
 	bool _ensure_variant_compile_context(uint32_t p_rt_flags);
 
 	bool async_compilation_enabled = true;
-	Mutex spirv_compile_mutex; // Serialize glslang calls (RD::shader_compile_spirv_from_source).
+	Mutex spirv_compile_mutex; // Serializes the base variant's glslang calls only; hit groups compile in parallel (0036).
+	// Surfaces left out for want of each slot's hit group, counted as the frames plan them (0036): the lane
+	// compiles the most-wanted first. Approximate (relaxed counters), indexed by slot, capped at the SBT size.
+	static constexpr uint32_t SLOT_DEMAND_CAPACITY = 4096;
+	mutable SafeNumeric<uint32_t> slot_demand[SLOT_DEMAND_CAPACITY];
 	CompileLane compile_lane;
 	uint32_t ready_version = 0;
 

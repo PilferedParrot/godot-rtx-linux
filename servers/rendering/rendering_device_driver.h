@@ -820,6 +820,10 @@ public:
 
 	virtual RaytracingPipelineID raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) = 0;
 	virtual void raytracing_pipeline_free(RaytracingPipelineID p_pipeline) = 0;
+	// Builds (or finds) the driver's compiled form of one hit group ahead of raytracing_pipeline_create(), so a
+	// caller can compile many hit groups on many threads and the pipeline create only links them. Thread-safe.
+	// Returns false where the driver has no such step (raytracing_pipeline_create then compiles as before).
+	virtual bool raytracing_hit_group_prepare(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) { return false; }
 
 	virtual bool raytracing_pipeline_get_shader_group_handles(RaytracingPipelineID p_pipeline, uint32_t p_group_index_offset, VectorView<uint32_t> p_group_indices, uint8_t *r_data, uint32_t p_data_stride_bytes) = 0;
 
