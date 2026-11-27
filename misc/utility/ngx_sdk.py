@@ -52,9 +52,18 @@ def _has_expected_contents(path, expected_sha256):
     return os.path.isfile(path) and _sha256_of_file(path) == expected_sha256
 
 
-def _download_verified(relative_path, expected_sha256):
+def _download_verified(relative_path, expected_sha256, local_sdk_dir=""):
     destination = os.path.join(NGX_SDK_DIR, relative_path)
     if _has_expected_contents(destination, expected_sha256):
+        return
+
+    if local_sdk_dir:
+        # A copy of the same tag already on this machine: the same file by its hash, nothing downloaded.
+        source = os.path.join(local_sdk_dir, relative_path)
+        if not _has_expected_contents(source, expected_sha256):
+            raise RuntimeError(f"{source} is missing or not the file pinned for DLSS SDK {NGX_SDK_VERSION}")
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        shutil.copyfile(source, destination)
         return
 
     url = NGX_SDK_BASE_URL + relative_path
@@ -71,11 +80,12 @@ def _download_verified(relative_path, expected_sha256):
         f.write(data)
 
 
-def fetch_ngx_sdk():
-    """Returns True once every pinned SDK file is present and verified."""
+def fetch_ngx_sdk(local_sdk_dir=""):
+    """Returns True once every pinned SDK file is present and verified. With local_sdk_dir (scons ngx_sdk_dir=), the
+    files are taken from that copy of the SDK, checked against the same hashes, instead of downloaded."""
     try:
         for relative_path, expected_sha256 in NGX_SDK_FILES.items():
-            _download_verified(relative_path, expected_sha256)
+            _download_verified(relative_path, expected_sha256, os.path.expanduser(local_sdk_dir))
         return True
     except Exception as e:
         print(f"ERROR: Failed to fetch the NVIDIA DLSS SDK, building without DLSS on Linux: {e}")

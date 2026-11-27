@@ -209,6 +209,11 @@ opts.Add(BoolVariable("d3d12", "Enable the Direct3D 12 rendering driver on suppo
 opts.Add(BoolVariable("metal", "Enable the Metal rendering driver on supported platforms (Apple arm64 only)", False))
 opts.Add(BoolVariable("use_volk", "Use the volk library to load the Vulkan loader dynamically", True))
 opts.Add(BoolVariable("use_streamline", "Enable Streamline support", True))
+opts.Add(
+    "ngx_sdk_dir",
+    "Linux: a local copy of NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS at the pinned tag) to take the pinned, hash-checked files from instead of downloading them",
+    "",
+)
 opts.Add(BoolVariable("use_aftermath", "Enable NVIDIA Nsight Aftermath GPU crash dump support", False))
 opts.Add(BoolVariable("accesskit", "Enable the AccessKit driver for screen reader support", True))
 opts.Add(BoolVariable("angle", "Enable the ANGLE rendering driver for OpenGL ES 3.0 on supported platforms", True))
@@ -628,7 +633,7 @@ if env["use_streamline"]:
         # sl* API (drivers/streamline/streamline_ngx.cpp).
         from misc.utility.ngx_sdk import copy_ngx_runtime_libraries, fetch_ngx_sdk
 
-        if fetch_ngx_sdk():
+        if fetch_ngx_sdk(env["ngx_sdk_dir"]):
             copy_ngx_runtime_libraries()
             env.AppendUnique(CPPDEFINES=["STREAMLINE_ENABLED", "STREAMLINE_NGX"])
             env.Append(LIBPATH=["#thirdparty/ngx/lib/Linux_x86_64"], LIBS=["nvsdk_ngx", "dl"])
