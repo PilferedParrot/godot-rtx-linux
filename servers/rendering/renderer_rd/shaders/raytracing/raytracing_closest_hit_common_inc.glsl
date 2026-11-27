@@ -1058,7 +1058,8 @@ void dlss_rr_store_albedo_guides(MaterialResult m, float NdotV) {
 // Guide ray hit, returned to raygen in the payload. Every hit: hit_t, diffuse albedo (packed_rt[2])
 // and specular albedo (rng_state) as unorm8. A replaceable mirror adds its exact reflection, a
 // dielectric its refraction (or reflection past the critical angle), both in next_ray_dir with
-// offset_normal on the side the walk goes on. Any other surface adds its world motion
+// offset_normal on the side the walk goes on, and a dielectric its index ratio (packed_rt[0], float
+// bits) for the motion vector's reprojection. Any other surface adds its world motion
 // (packed_rt[0], packed_rt[1].x), roughness (packed_rt[1].y) and normal (next_ray_dir). Raygen
 // blends albedos and maps motion through the chain.
 void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV, uint p_flags) {
@@ -1068,9 +1069,11 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 	bool mirror = can_continue && !is_dielectric && dlss_rr_is_replaceable_mirror(h, m);
 	vec3 next_ray_dir = mirror ? reflect(-V, N) : N;
 	vec3 offset_normal = h.geometry_normal;
+	float relative_ior = 1.0;
 	if (is_dielectric) {
 		// Deterministic, unlike the path: always through, unless total internal reflection.
-		vec3 refracted = refract(-V, N, dielectric_relative_ior(h, entry_material));
+		relative_ior = dielectric_relative_ior(h, entry_material);
+		vec3 refracted = refract(-V, N, relative_ior);
 		bool is_totally_reflected = dot(refracted, refracted) < 0.5;
 		next_ray_dir = is_totally_reflected ? reflect(-V, N) : refracted;
 		offset_normal = is_totally_reflected ? h.geometry_normal : -h.geometry_normal;
@@ -1087,7 +1090,8 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 	gs.medium = 0u;
 	path_pack(payload, gs);
 	vec3 motion = continues ? vec3(0.0) : rt_hit_prev_world_pos(h.hit_pos) - h.hit_pos;
-	payload.packed_rt[0] = packHalf2x16(motion.xy);
+	// A surface the walk goes on through has no motion to give; a dielectric gives its index ratio instead.
+	payload.packed_rt[0] = continues ? floatBitsToUint(relative_ior) : packHalf2x16(motion.xy);
 	payload.packed_rt[1] = packHalf2x16(vec2(motion.z, m.roughness));
 	payload.packed_rt[2] = packUnorm4x8(vec4(DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), 0.0));
 	payload.rng_state = packUnorm4x8(vec4(dlss_rr_compute_specular_albedo(m, NdotV), 0.0));
