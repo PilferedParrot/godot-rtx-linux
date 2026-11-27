@@ -21,6 +21,12 @@ extends Node3D
 #                      sun; --caustics adds a made-up caustics volume (rt_caustics_volume: bright and dark bands across
 #                      x) matched to the sun by rt_caustics_light_0_position: traced, the floor and the box under water
 #                      show the bands in the sunlight and none in shadow or out of the water.
+#   --case=coat       three spheres in a custom shader: left a red base under CLEARCOAT 1 (rough 0.1), middle the same
+#                      without, right SSS_STRENGTH 1 (a pale body, orange transmittance colour, 5 cm mean free path) lit
+#                      from behind by an omni light: traced and raster both show the coat's sharp sun highlight on the
+#                      left only, and the right sphere glowing orange round its rim, traced.
+#   --under (with --case=water) puts the camera under the water (rt_camera_medium 5): the floor and box tinted, the
+#                      water's surface seen from below.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -190,7 +196,35 @@ func _ready():
 				RenderingServer.global_shader_parameter_add("rt_caustics_light_0_position", RenderingServer.GLOBAL_VAR_TYPE_VEC3, sun.position)
 			cam.position = Vector3(0, 2.6, 3.4)
 			cam.look_at(Vector3(0, 0.2, 0))
+			if args.has("--under"):
+				RenderingServer.global_shader_parameter_add("rt_camera_medium", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 5.0)
+				cam.position = Vector3(-1.5, 0.5, 1.2)
+				cam.look_at(Vector3(0.6, 0.4, 0.2))
 			probes = [Vector2(0.3, 0.6), Vector2(0.6, 0.5)]
+		"coat":
+			env.sky.sky_material.energy_multiplier = 0.3
+			for i in 3:
+				var sh := Shader.new()
+				var body := "ALBEDO = vec3(0.5, 0.04, 0.03); ROUGHNESS = 0.6; "
+				if i == 0:
+					body += "CLEARCOAT = 1.0; CLEARCOAT_ROUGHNESS = 0.1; "
+				if i == 2:
+					body = "ALBEDO = vec3(0.9, 0.8, 0.7); ROUGHNESS = 0.5; SSS_STRENGTH = 1.0; SSS_TRANSMITTANCE_COLOR = vec4(1.0, 0.5, 0.2, 1.0); SSS_TRANSMITTANCE_DEPTH = 0.05; "
+				sh.code = "shader_type spatial;\nvoid fragment() { " + body + "}\n"
+				var m := ShaderMaterial.new()
+				m.shader = sh
+				var ball := MeshInstance3D.new()
+				ball.mesh = SphereMesh.new()
+				ball.position = Vector3(i * 1.6 - 1.6, 0.6, 0.5)
+				ball.scale = Vector3(1.2, 1.2, 1.2)
+				ball.material_override = m
+				add_child(ball)
+			var back := OmniLight3D.new()
+			back.position = Vector3(1.6, 0.9, -0.5)
+			back.light_energy = 3.0
+			back.omni_range = 4.0
+			add_child(back)
+			probes = [Vector2(0.27, 0.6), Vector2(0.5, 0.6), Vector2(0.73, 0.6)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
