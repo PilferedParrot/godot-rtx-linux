@@ -660,6 +660,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->decal_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->decal_buffer);
 	}
+	if (p_state->material_samplers.is_valid()) {
+		RendererRD::MaterialStorage::get_singleton()->samplers_rd_free(p_state->material_samplers);
+	}
 	memdelete(p_state);
 }
 
@@ -6090,9 +6093,31 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 	RenderSceneBuffersRD *rb = p_render_data->render_buffers.ptr();
 	// Without ray cones every hit samples mip 0, where a viewport mipmap bias would only blur.
-	const RendererRD::MaterialStorage::Samplers material_samplers = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_RAY_CONES_ENABLED)
-			? rb->get_samplers()
-			: RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default();
+	// With them, a ray cone is the footprint of one render pixel, and the texture is sampled at that footprint: the
+	// raster samplers' bias for a render scale (log2 of it) and for temporal upscalers (DLSS's -1, TAA's -0.5) is
+	// left out. Those biases sharpen a rasterized texture that the upscaler then resolves over jittered frames; a
+	// traced sample is lit and shaded from its texels (normal maps, roughness, a shader's nonlinear use of a texture),
+	// and texels finer than the pixel come back as single-pixel glints the upscaler or the denoiser keeps (a road's
+	// aggregate at a grazing angle: paler and sparkling). The viewport's own texture_mipmap_bias is kept, and
+	// rendering/pathtracing/texture_mipmap_bias is added.
+	RendererRD::MaterialStorage::Samplers material_samplers = RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default();
+	if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_RAY_CONES_ENABLED) {
+		const RendererRD::MaterialStorage::Samplers &raster_samplers = rb->get_samplers();
+		const Size2i internal_size = rb->get_internal_size();
+		const Size2i target_size = rb->get_target_size();
+		const float scale_term = (internal_size.x > 0 && target_size.x > 0) ? MIN(0.0f, Math::log2((float)internal_size.x / (float)target_size.x)) : 0.0f;
+		const float bias = rb->get_texture_mipmap_bias() - scale_term + (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/texture_mipmap_bias");
+		const int anisotropy = raster_samplers.anisotropic_filtering_level;
+		if (!p_state->material_samplers.is_valid() || p_state->material_samplers_bias != bias || p_state->material_samplers_anisotropy != anisotropy) {
+			if (p_state->material_samplers.is_valid()) {
+				RendererRD::MaterialStorage::get_singleton()->samplers_rd_free(p_state->material_samplers);
+			}
+			p_state->material_samplers = RendererRD::MaterialStorage::get_singleton()->samplers_rd_allocate(bias, RSE::ViewportAnisotropicFiltering(anisotropy));
+			p_state->material_samplers_bias = bias;
+			p_state->material_samplers_anisotropy = anisotropy;
+		}
+		material_samplers = p_state->material_samplers;
+	}
 
 	// SET 0 indices must match raytracing_common_inc.glsl / scene_raytracing_raygen.glsl / samplers includes.
 	Vector<RD::Uniform> uniforms;

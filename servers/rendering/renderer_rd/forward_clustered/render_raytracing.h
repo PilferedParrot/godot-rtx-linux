@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -1165,6 +1166,12 @@ struct RTViewportState {
 	// the radiance octmap does not hold; rays that leave the scene see it. Linear, as the raster clear colour.
 	bool background_color_enabled = false;
 	Color background_color;
+
+	// The tracer's own material samplers (see RenderRaytracing::update_uniform_set): the viewport's mipmap bias less
+	// the render-scale term and the temporal sharpening, plus rendering/pathtracing/texture_mipmap_bias.
+	RendererRD::MaterialStorage::Samplers material_samplers;
+	float material_samplers_bias = 0.0f;
+	int material_samplers_anisotropy = -1;
 };
 
 class RenderRaytracing {
