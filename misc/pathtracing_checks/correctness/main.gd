@@ -10,7 +10,9 @@ extends Node3D
 #                      wall: traced, the wall shows through it upside down and magnified; raster draws a black ball (a dielectric has no diffuse colour: ALBEDO 0).
 #   --case=glassabs   two absorbing glass bodies (an amber ball by the shader's default absorption, a green-blue bar
 #                      by the material's) and their tinted shadows under the sun; raster draws black bodies.
-#   --case=vertex     a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
+#   --case=haze       a box of scattering medium (rt_medium 4) around an omni light in a dim world: a glow of
+#                      single-scattered light; raster draws a dark box.
+#   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
@@ -148,6 +150,32 @@ func _ready():
 			add_child(bar)
 			# floor behind each, in their shadows (sun from -50 deg pitch, 30 deg yaw: shadows fall back and left)
 			probes = [Vector2(0.38, 0.45), Vector2(0.62, 0.45), Vector2(0.30, 0.62), Vector2(0.55, 0.30), Vector2(0.15, 0.85)]
+		"haze":
+			# A box of medium 4 (IOR 1.0, scattering 0.35 per metre, no absorption, forward g 0.3) with an omni light
+			# inside, in a dim world: traced, a glow of scattered light around the lamp fading toward the box's
+			# walls, the floor lit through it; raster draws a dark box (it has no media).
+			env.sky.sky_material.energy_multiplier = 0.05
+			sun.light_energy = 0.05
+			RenderingServer.global_shader_parameter_add("rt_medium_4_index_of_refraction", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.0)
+			RenderingServer.global_shader_parameter_add("rt_medium_4_scattering_per_m", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.35, 0.35, 0.35))
+			RenderingServer.global_shader_parameter_add("rt_medium_4_scattering_anisotropy", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.3)
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 4;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; SPECULAR = 0.0; }\n"
+			var hm := ShaderMaterial.new()
+			hm.shader = sh
+			var box := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(4.0, 2.2, 3.0)
+			box.mesh = bm
+			box.position = Vector3(0, 1.13, -0.5)   # bottom face 3 cm over the floor, not in it
+			box.material_override = hm
+			add_child(box)
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3(0.6, 1.2, -0.5)
+			lamp.omni_range = 6.0
+			lamp.light_energy = 3.0
+			lamp.shadow_enabled = true
+			add_child(lamp)
 		"vertex":
 			var sh := Shader.new()
 			sh.code = "shader_type spatial;\nvarying float rest_y;\nvoid vertex() { rest_y = VERTEX.y; VERTEX.y += 0.4 * sin(VERTEX.x * 3.0); }\nvoid fragment() { ALBEDO = rest_y > 0.1 ? vec3(0.9, 0.1, 0.1) : (rest_y < -0.1 ? vec3(0.1, 0.1, 0.9) : vec3(0.2, 0.7, 0.3)); }\n"
