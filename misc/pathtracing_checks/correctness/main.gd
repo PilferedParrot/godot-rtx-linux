@@ -6,6 +6,8 @@ extends Node3D
 #   --case=castshadow  three boxes over the floor, cast_shadow off, shadows only, on: the left box and no shadow under
 #                      it, no middle box and its shadow, the right box and its shadow.
 #   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
+#   --case=glass      a glass ball (custom shader, uniform rt_index_of_refraction = 1.5, cull_disabled) before a checker
+#                      wall: traced, the wall shows through it upside down and magnified; raster draws a white ball.
 #   --case=vertex      a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -88,6 +90,31 @@ func _ready():
 			s.position = Vector3(1.2, 0.5, 0)
 			s.material_override = m
 			add_child(s)
+		"glass":
+			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					img.set_pixel(x, y, Color(0.9, 0.9, 0.9) if ((x / 8) + (y / 8)) % 2 == 0 else Color(0.1, 0.2, 0.8))
+			var wall_m := StandardMaterial3D.new()
+			wall_m.albedo_texture = ImageTexture.create_from_image(img)
+			var wall := MeshInstance3D.new()
+			var wm := BoxMesh.new()
+			wm.size = Vector3(4, 2.5, 0.1)
+			wall.mesh = wm
+			wall.position = Vector3(0, 1.25, -1.5)
+			wall.material_override = wall_m
+			add_child(wall)
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform float rt_index_of_refraction = 1.5;\nvoid fragment() { ALBEDO = vec3(1.0); ROUGHNESS = 0.0; }\n"
+			var gm := ShaderMaterial.new()
+			gm.shader = sh
+			gm.set_shader_parameter("rt_index_of_refraction", 1.5)
+			var ball := MeshInstance3D.new()
+			ball.mesh = SphereMesh.new()
+			ball.position = Vector3(0, 0.9, 1.0)
+			ball.scale = Vector3(1.4, 1.4, 1.4)
+			ball.material_override = gm
+			add_child(ball)
 		"vertex":
 			var sh := Shader.new()
 			sh.code = "shader_type spatial;\nvarying float rest_y;\nvoid vertex() { rest_y = VERTEX.y; VERTEX.y += 0.4 * sin(VERTEX.x * 3.0); }\nvoid fragment() { ALBEDO = rest_y > 0.1 ? vec3(0.9, 0.1, 0.1) : (rest_y < -0.1 ? vec3(0.1, 0.1, 0.9) : vec3(0.2, 0.7, 0.3)); }\n"
