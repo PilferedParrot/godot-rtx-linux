@@ -27,6 +27,9 @@ extends Node3D
 #                      left only, and the right sphere glowing orange round its rim, traced.
 #   --under (with --case=water) puts the camera under the water (rt_camera_medium 5): the floor and box tinted, the
 #                      water's surface seen from below.
+#   --case=paint      three panels facing the camera in the game truck's charcoal metallic paint (base 0.105 linear, metallic
+#                      0.72, roughness 0.26): left with its clear coat (1.0, roughness 0.2), middle without, right the same
+#                      but metallic 0: --rr should keep each as dark as without the denoiser (probes at the panels).
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -59,7 +62,10 @@ func _ready():
 		# LINUX_PATHTRACING.md, "Two NVIDIA GPUs")
 		get_viewport().set("scaling_3d_mode", 6)
 		get_viewport().set("scaling_3d_scale", 0.5)
-	env.set("pathtracing_samples_per_pixel", 4)
+	var spp := 4
+	for a in args:
+		if a.begins_with("--spp="): spp = int(a.substr(6))
+	env.set("pathtracing_samples_per_pixel", spp)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -225,6 +231,19 @@ func _ready():
 			back.omni_range = 4.0
 			add_child(back)
 			probes = [Vector2(0.27, 0.6), Vector2(0.5, 0.6), Vector2(0.73, 0.6)]
+		"paint":
+			for i in 3:
+				var m := StandardMaterial3D.new()
+				m.albedo_color = Color(0.105, 0.112, 0.118).linear_to_srgb()
+				m.metallic = 0.0 if i == 2 else 0.72
+				m.roughness = 0.26
+				if i == 0:
+					m.clearcoat_enabled = true
+					m.clearcoat = 1.0
+					m.clearcoat_roughness = 0.2
+				var b := _box(Vector3(i * 1.6 - 1.6, 1.0, 1.0), m)
+				b.scale = Vector3(1.4, 1.4, 0.2)
+			probes = [Vector2(0.27, 0.5), Vector2(0.5, 0.5), Vector2(0.73, 0.5)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
