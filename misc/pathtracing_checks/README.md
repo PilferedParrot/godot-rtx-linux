@@ -18,3 +18,8 @@ one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkanin
 - `correctness`: small cases, each against the rasterizer with `--raster` (`--case=emissive`, `skynocube`, `bgcolor`,
   `castshadow`, `triplanar`, `vertex`; `--shot=<png>` prints a few probe pixels). What each should show is at the top
   of its `main.gd`.
+- `cuda_export`: `python3 -I misc/pathtracing_checks/cuda_export/cuda_check.py bin/godot.linuxbsd.editor.x86_64` runs
+  Godot as its child, imports a storage buffer made with `BUFFER_CREATION_EXTERNAL_MEMORY_BIT` into CUDA through the
+  driver's own `libcuda.so.1` (no CUDA toolkit), checks what Godot uploaded, writes through CUDA and has Godot read it
+  back: `CUDA-EXPORT CHECK PASS`. CUDA takes device 0, so give the process one GPU (the `bwrap` line in
+  `LINUX_PATHTRACING.md`).
