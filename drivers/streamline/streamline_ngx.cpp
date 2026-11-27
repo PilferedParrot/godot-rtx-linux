@@ -826,6 +826,21 @@ bool initialize_for_vulkan_device(void *p_vk_device) {
 		feature_info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_VERBOSE;
 	}
 
+	// Where NGX looks for libnvidia-ngx-dlss*.so: the folder in GODOT_NGX_PATH first, if set (an editor run against an
+	// SDK elsewhere on the machine), then the executable's own folder, where a shipped game keeps them.
+	LocalVector<String> search_paths;
+	const String env_path = OS::get_singleton()->get_environment("GODOT_NGX_PATH");
+	if (!env_path.is_empty()) {
+		search_paths.push_back(env_path);
+	}
+	search_paths.push_back(OS::get_singleton()->get_executable_path().get_base_dir());
+	LocalVector<const wchar_t *> search_path_pointers;
+	for (const String &path : search_paths) {
+		search_path_pointers.push_back((const wchar_t *)path.get_data());
+	}
+	feature_info.PathListInfo.Path = search_path_pointers.ptr();
+	feature_info.PathListInfo.Length = search_path_pointers.size();
+
 	NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_Init(GODOT_NGX_APPLICATION_ID, (const wchar_t *)data_path.get_data(),
 			ngx.instance, ngx.physical_device, ngx.device, vkGetInstanceProcAddr, vkGetDeviceProcAddr, &feature_info);
 	if (NVSDK_NGX_FAILED(result)) {
