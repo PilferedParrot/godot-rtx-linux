@@ -188,6 +188,12 @@ for `backport/nvidia-pt-dlss-4.6.3`).
 | (Kees Tucker) | Single-scattering haze in media from omni and spot lights (not directional). |
 | (Kees Tucker) | Ray reconstruction's guides see through glass and water (a guide ray walks to the first surface behind). |
 | (Kees Tucker) | `rendering/pathtracing/debug_motion_vectors_per_pixel`: the motion-vector debug view colours every pixel. |
+| (Kees Tucker) | The path's own hit behind glass writes the ray reconstruction guides, so the guide walk runs less; haze past a diffuse bounce by Russian roulette. |
+| ours, after Kees Tucker | Motion vectors of what is seen through flat glass or water reprojected through the crossings (both ends solved), on our own walk. |
+| (Kees Tucker) | A project's caustics volume (`rt_caustics_volume` and its globals) scales shadow rays under water; opaque surfaces under water reflect against water; 3D textures stay out of the bindless array. |
+| ours, after Kees Tucker | The caustics volume reaches directional lights (the sun). |
+| (Kees Tucker) | `CLEARCOAT`, `SSS_STRENGTH` (a random walk under the surface) in custom shaders; `rt_camera_medium` puts the camera in a medium. |
+| ours, after Kees Tucker | StandardMaterial3D's clear coat traced; the coat's roughness read as the rasterizer reads it; the coat in the ray reconstruction guides. |
 
 Not carried: 0001 (the fog fix; the base has its own, NVIDIA e403f89a33), 0005 (a volk fix our first NGX design needed;
 the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests by ray cone; measured and not kept on
@@ -197,9 +203,13 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 
 - Ray reconstruction on an RTX 50 GPU beside an older NVIDIA GPU, without hiding the older one ("Two NVIDIA GPUs"):
   NVIDIA's library reads the wrong architecture. Reported to NVIDIA 2026-11-19 (before the cause was known).
-- Water with caustics and the camera under water, clear coat and subsurface, fluorescence, and the later fixes to
-  the guides and motion vectors through glass are not in this branch yet (Kees Tucker's fork has them; see the
-  hand-over list). Clear glass casts no shadow at all (shadow rays are not bent, so no caustic).
+- Caustics are not traced: a project that wants them under water supplies them as a volume (`rt_caustics_volume`,
+  matched to each light by `rt_caustics_light_<n>_position`, the sun included). Clear glass casts no shadow at all
+  (shadow rays are not bent). Fluorescence, the raster overlay and the CUDA export (Kees Tucker's fork has them) are
+  not in this branch yet.
+- Under ray reconstruction, what is seen through glass is paler than it should be: the glass's own reflection is in
+  the picture but not in the guides, which carry only the surface behind (`--case=panemove --still --rr`, the blue
+  square behind a facing slab 0.33 red against 0.27 without the denoiser).
 - A custom hit shader runs `vertex()` again for its varyings; where that run and the vertex capture differ (a shader
   that branches on the camera), the hit is shaded by the other branch. The Hill Country grass met it (black blades);
   the game now gives its collapsed branch a colour.
@@ -219,6 +229,9 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 - Dielectric refraction, media and absorption, shared media, single-scattering haze, ray reconstruction's guides
   through glass and the per-pixel motion-vector view: Kees Tucker, `github.com/KeesTucker/godot-nvidia-rtx` commits
   e501664eb0, 495215605e, ab953e0c59, ed4ecf36de, dc316092ae, 0b376b4c0e, 1080ba79f9 (MIT, as Godot); shadow rays
-  through dielectrics after his 089bd74942.
+  through dielectrics after his 089bd74942. The path's own guides behind glass and haze roulette (8165ce8875), the
+  caustics volume and reflection under water (b07c8cedee, 47a75ce26e, de3e37aea8), clear coat, subsurface scattering
+  and the underwater camera (51a8b06848), taken; the motion vectors through flat glass after his d661c31a3b,
+  ca89a2cf9d, 1e78bc384b and f683221b3c.
 - NVIDIA's DLSS SDK is not part of this repository; it is fetched at build time from `github.com/NVIDIA/DLSS` under
   NVIDIA's RTX SDK licence.
