@@ -4,12 +4,15 @@ This branch is NVIDIA's path-tracing Godot fork (`NVIDIA-RTX/godot`, branch `bac
 commit `5348674`), plus the commits below that make it build, path-trace and run DLSS on Linux.
 Upstream, DLSS goes through Streamline, which is Windows-only; here it goes through NGX directly.
 
+This is the older line, kept for projects on Godot 4.6.3. The current line, on Godot 4.8 beta, has everything here
+and much more (DLSS on Linux through a Streamline-on-NGX shim, glass and media, the raster overlay, ...), and its
+`LINUX_PATHTRACING.md` is the full guide: branch `linux-pt-dlss` of this repository.
+
 Status, November 2026:
 
 - Path tracing works on Linux (tested on an RTX 3060 Ti and an RTX 5070 Ti, drivers 580.178.04 and 595.99.02).
-- DLSS Ray Reconstruction works on the RTX 3060 Ti. **On the RTX 5070 Ti its output is black**, also in a small
-  standalone program outside the engine, while DLSS Super Resolution works there. The cause is inside NVIDIA's
-  ray reconstruction library (see "Not solved").
+- DLSS Ray Reconstruction works on both. On a machine with both cards, ray reconstruction on the RTX 5070 Ti is black
+  unless the 3060 Ti is hidden from the game's process ("Two NVIDIA GPUs" below).
 
 ## Build from a fresh Linux machine
 
@@ -117,11 +120,21 @@ DLSS SDK 310.9.16, Linux, drivers 580.178.04 and 595.99.02, through both NGX's V
 | GPU | architecture | ray reconstruction | super resolution |
 |---|---|---|---|
 | RTX 3060 Ti | Ampere, sm_86 | works (presets D, E, F) | works |
-| RTX 5070 Ti | Blackwell, sm_120 | **black** (all presets; see "Not solved") | works |
+| RTX 5070 Ti | Blackwell, sm_120 | works (presets D, E, F) when it is the only NVIDIA GPU the process sees; black beside the 3060 Ti | works |
 
-Other cards are untested. Every RTX 50 card is sm_120 and runs the same NVIDIA kernels, so expect the same fault
-there with this SDK; RTX 40 (sm_89) is the architecture the older presets' code is compiled for, and RTX 20 and 30
-were never seen to fail. The engine does not rely on this table: when NGX starts, the DLSS effect evaluates ray
+### Two NVIDIA GPUs
+
+NGX's DLSS libraries set their GPU architecture from the first NVIDIA GPU the process can see, not from the one they
+run on. With an RTX 3060 Ti at `/dev/nvidia0` and the game on an RTX 5070 Ti, the ray reconstruction library logs
+`m_gpuArch = 0x170` (Ampere), runs Ampere's launch shapes against the sm_120 kernels, and writes black while every
+call succeeds. (The kernel launch faults described in earlier versions of this page were that, not a fault of the
+sm_120 kernels.) Hide the other GPU from the game's process:
+
+    bwrap --dev-bind / / --bind /dev/null /dev/nvidia0 bin/godot.linuxbsd.editor.x86_64 ...
+
+`bwrap` (bubblewrap) binds `/dev/null` over the other card's device node, so NVML, CUDA and Vulkan in that process
+see one GPU; `/proc/driver/nvidia/gpus/*/information` gives each card's device minor. `CUDA_VISIBLE_DEVICES` is not
+enough. The engine does not rely on this: when NGX starts, the DLSS effect evaluates ray
 reconstruction once on 256x256 constant inputs and reads the result back (about 0.5, 0.4, 0.3 when it works). If
 it fails, the log says so in one warning naming the GPU, the path tracer runs without a denoiser, and DLSS super
 resolution does the upscaling, so a broken ray reconstruction never shows a black frame. With `--verbose` the
@@ -145,16 +158,12 @@ try it on a card where ray reconstruction works.
 | 0011, 0012 | This page. | No |
 | 0013 | DLSS through NGX: a start-up check of ray reconstruction with a fallback (above), and DLSS super resolution through NGX (raster, or the path tracer without ray reconstruction). | Yes, with 0004 |
 
+Commits 0014 to 0039 are listed by `git log`, each subject with its number; the current line's page describes them.
+
 ## Not solved
 
-- **Ray Reconstruction on RTX 50 under Linux.** With DLSS SDK 310.9.16 (drivers 580.178.04 and 595.99.02) the
-  output is black on an RTX 5070 Ti; every NGX call succeeds, Super Resolution works, the RTX 3060 Ti is right. It
-  reproduces in standalone programs through both NGX's Vulkan and its CUDA API, so it is not this engine code.
-  Tracing the library's CUDA kernel launches shows two faults on sm_120. With the default model (preset F),
-  `rr2_enc1_kernel` is launched with 64 threads a block, but its sm_120 binary allows 32, so the driver refuses the
-  launch every frame (`CUDA_ERROR_INVALID_VALUE`), silently under Vulkan. With presets D and E, whose kernels have
-  no sm_120 binary and are compiled from compute_89 PTX at run time, the first network stage produces NaNs.
-  Waiting on a fixed library from NVIDIA.
+- **Ray Reconstruction on an RTX 50 GPU beside an older NVIDIA GPU**, without hiding the older one ("Two NVIDIA
+  GPUs"): NVIDIA's library reads the wrong architecture.
 - **Per-frame GPU cost with many instances.** A scene with about 20,000 TLAS instances of foliage costs about 10 ms of
   GPU time a frame on an RTX 5070 Ti that does not shrink with fewer traced pixels; without the foliage the same scene
   traces in under 5 ms at 1080p. Merging (0008, 0010) cuts the TLAS tenfold and the CPU work, but the merged geometry
