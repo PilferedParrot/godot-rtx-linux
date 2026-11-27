@@ -49,6 +49,11 @@ extends Node3D
 #                      --bumper adds the truck's chrome step bumper below and behind it, the sun behind the camera:
 #                      its sun glare thrown onto the panel is rare bright samples that --sr loses a third of;
 #                      --ptset=secondary_roughness_min:0.4 (path regularization) should bring --sr to the reference.
+#                      --floor-albedo=<v> makes the floor a custom shader of ALBEDO v and the panel matte grey: at 3 the panel must read as at 1
+#                      (a surface reached by a rough bounce reflects at most what reaches it).
+#   --case=furnace   a closed world of radiance 1 and no lights; eight spheres (white Lambertian, white plastic, white
+#                      mirror, white rough metal, coated white metal, the truck's paint, clear glass, coated white
+#                      plastic): none may come out brighter than 1. --accum=<n> averages the last n frames.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -62,6 +67,9 @@ var pattern := false             # emissivetex: the emissive stripes' contrast a
 var patch := Rect2()               # tailgate: a patch whose linear mean and 99th percentile are printed
 var measure := false             # grazing: the glint share and mean of the lower half
 var moving_cam: Camera3D = null  # panemove: the camera slides sideways, looking at the same point
+var furnace: Array = []          # furnace: each sphere's label, centre, and its pixels' running sums
+var furnace_cam: Camera3D = null
+var accum := 1                   # --accum=<n>: the furnace's numbers are the mean of the last n frames
 
 func _ready():
 	var args := OS.get_cmdline_user_args()
@@ -69,6 +77,7 @@ func _ready():
 		if a.begins_with("--shot="): shot = a.substr(7)
 		if a.begins_with("--frames="): want = int(a.substr(9))
 		if a.begins_with("--case="): which = a.substr(7)
+		if a.begins_with("--accum="): accum = int(a.substr(8))
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()
@@ -116,9 +125,82 @@ func _ready():
 	for m in [[1, 1.5, Vector3.ZERO], [2, 1.5, Vector3(0.2, 1.5, 3.0)], [3, 1.5, Vector3(2.0, 0.6, 0.3)]]:
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_index_of_refraction" % m[0], RenderingServer.GLOBAL_VAR_TYPE_FLOAT, m[1])
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_absorption_per_m" % m[0], RenderingServer.GLOBAL_VAR_TYPE_VEC3, m[2])
-	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate":
+	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate" and which != "furnace":
 		_floor()
 	match which:
+		"furnace":
+			# A closed world of radiance 1 (a white background colour, energy 1), no lights, linear output: whatever a
+			# sphere reflects can be at most 1. The spheres, left to right, top row: white Lambertian with no specular
+			# (exactly 1: the calibration), white plastic (albedo 1, specular 0.5, roughness 0.5), a white mirror metal,
+			# a white rough metal (roughness 0.6); bottom row: a white metal under a full clear coat, the truck's
+			# charcoal paint (well under 1), clear glass (exactly 1: nothing is absorbed), a white rough plastic under
+			# a clear coat. Prints each sphere's mean and its brightest pixel, averaged over --accum frames.
+			get_viewport().use_hdr_2d = true
+			env.background_mode = Environment.BG_COLOR
+			env.background_color = Color(1, 1, 1)
+			env.background_energy_multiplier = 1.0
+			env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+			env.set("pathtracing_max_bounces", 8)
+			sun.visible = false
+			cam.position = Vector3(0, 0, 7.5)
+			cam.rotation = Vector3.ZERO
+			cam.fov = 40.0
+			var mats: Array[Material] = []
+			var labels := ["lambert", "plastic", "mirror", "roughmetal", "coatmetal", "truckpaint", "glass", "coatplastic"]
+			var lam := StandardMaterial3D.new()
+			lam.metallic_specular = 0.0
+			lam.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT   # the default, Burley, is not energy-conserving
+			lam.roughness = 1.0
+			mats.append(lam)
+			var pl := StandardMaterial3D.new()
+			pl.roughness = 0.5
+			mats.append(pl)
+			var mi := StandardMaterial3D.new()
+			mi.metallic = 1.0
+			mi.roughness = 0.0
+			mats.append(mi)
+			var rm := StandardMaterial3D.new()
+			rm.metallic = 1.0
+			rm.roughness = 0.6
+			mats.append(rm)
+			var cmt := StandardMaterial3D.new()
+			cmt.metallic = 1.0
+			cmt.roughness = 0.3
+			cmt.clearcoat_enabled = true
+			cmt.clearcoat = 1.0
+			cmt.clearcoat_roughness = 0.1
+			mats.append(cmt)
+			var tp := StandardMaterial3D.new()
+			tp.albedo_color = Color(0.105, 0.112, 0.118).linear_to_srgb()
+			tp.metallic = 0.72
+			tp.roughness = 0.26
+			tp.clearcoat_enabled = true
+			tp.clearcoat = 0.42
+			tp.clearcoat_roughness = 0.2
+			mats.append(tp)
+			var gsh := Shader.new()
+			gsh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 0;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var gm := ShaderMaterial.new()
+			gm.shader = gsh
+			gm.set_shader_parameter("rt_medium", 1)
+			mats.append(gm)
+			var cpl := StandardMaterial3D.new()
+			cpl.roughness = 0.7
+			cpl.clearcoat_enabled = true
+			cpl.clearcoat = 1.0
+			cpl.clearcoat_roughness = 0.1
+			mats.append(cpl)
+			for i in mats.size():
+				var s := MeshInstance3D.new()
+				var sm := SphereMesh.new()
+				sm.radial_segments = 96
+				sm.rings = 48
+				s.mesh = sm
+				s.position = Vector3((i % 4) * 1.3 - 1.95, 0.7 if i < 4 else -0.7, 0)
+				s.material_override = mats[i]
+				add_child(s)
+				furnace.append({"label": labels[i], "centre": s.position})
+			furnace_cam = cam
 		"emissive":
 			env.sky.sky_material.energy_multiplier = 0.05
 			sun.light_energy = 0.05
@@ -348,6 +430,22 @@ func _ready():
 			patch = Rect2(0.44, 0.44, 0.12, 0.08)
 			_floor()
 			(get_children().back() as MeshInstance3D).material_override = fm
+			for a in args:
+				if a.begins_with("--floor-albedo="):
+					# --floor-albedo=<v>: the floor in a custom shader returning ALBEDO v (grey): over 1 the raster
+					# draws it brighter, but light bounced off it onto the panel must be no more than at 1
+					var fsh := Shader.new()
+					fsh.code = "shader_type spatial;\nuniform float v = 1.0;\nvoid fragment() { ALBEDO = vec3(v); ROUGHNESS = 1.0; }\n"
+					var fsm := ShaderMaterial.new()
+					fsm.shader = fsh
+					fsm.set_shader_parameter("v", float(a.substr(15)))
+					(get_children().back() as MeshInstance3D).material_override = fsm
+					# and the panel matte grey, so it shows only the light it receives (a coat would mirror the floor)
+					m.metallic = 0.0
+					m.roughness = 1.0
+					m.clearcoat_enabled = false
+					m.albedo_color = Color(0.2, 0.2, 0.2).linear_to_srgb()
+					patch = Rect2(0.46, 0.48, 0.08, 0.04)   # inside the panel, clear of the floor round it
 		"fluor":
 			env.sky.sky_material.energy_multiplier = 0.02
 			sun.light_energy = 0.0
@@ -487,6 +585,8 @@ func _process(_d):
 		moving_cam.look_at(Vector3(0, 0.8, 0))
 	if moving_wall != null:
 		moving_wall.position.x = sin(frames * 0.05) * 1.2
+	if furnace_cam != null and frames > want - accum and frames <= want:
+		_furnace_accumulate()
 	if frames == want:
 		if shot != "":
 			var img := get_viewport().get_texture().get_image()
@@ -537,5 +637,53 @@ func _process(_d):
 					if v > mean * 1.5:
 						glint += 1
 				out += " glints %.4f mean %.3f" % [float(glint) / vals.size(), mean]
+			if furnace_cam != null:
+				out += _furnace_report(img)
 			print(out)
 		get_tree().quit()
+
+# The pixels inside 0.85 of each furnace sphere's radius on screen, summed frame by frame.
+func _furnace_accumulate():
+	var img := get_viewport().get_texture().get_image()
+	var scale := float(img.get_width()) / get_viewport().get_visible_rect().size.x
+	for f in furnace:
+		var centre: Vector3 = f["centre"]
+		var c2 := furnace_cam.unproject_position(centre) * scale
+		var r := (furnace_cam.unproject_position(centre + Vector3(0.5, 0, 0)) * scale - c2).length() * 0.85
+		if not f.has("sum"):
+			var px := PackedVector2Array()
+			for y in range(int(c2.y - r), int(c2.y + r) + 1):
+				for x in range(int(c2.x - r), int(c2.x + r) + 1):
+					if Vector2(x, y).distance_to(c2) <= r:
+						px.append(Vector2(x, y))
+			f["px"] = px
+			var sum := PackedFloat32Array()
+			sum.resize(px.size())
+			sum.fill(0.0)
+			f["sum"] = sum
+			f["n"] = 0
+		var pxs: PackedVector2Array = f["px"]
+		var s: PackedFloat32Array = f["sum"]
+		for i in pxs.size():
+			var c := img.get_pixelv(Vector2i(pxs[i]))
+			s[i] += maxf(c.r, maxf(c.g, c.b))
+		f["sum"] = s
+		f["n"] = int(f["n"]) + 1
+
+func _furnace_report(img: Image) -> String:
+	var bg := img.get_pixel(4, 4)
+	var out := " background %.3f;" % bg.r
+	for f in furnace:
+		var s: PackedFloat32Array = f["sum"]
+		var n := float(f["n"])
+		var total := 0.0
+		var top := 0.0
+		var at := Vector2.ZERO
+		var pxs: PackedVector2Array = f["px"]
+		for i in s.size():
+			total += s[i] / n
+			if s[i] / n > top:
+				top = s[i] / n
+				at = pxs[i]
+		out += " %s mean %.3f max %.3f at %d,%d;" % [f["label"], total / s.size(), top, int(at.x), int(at.y)]
+	return out + " (largest channel, %d frames)" % int(furnace[0]["n"])

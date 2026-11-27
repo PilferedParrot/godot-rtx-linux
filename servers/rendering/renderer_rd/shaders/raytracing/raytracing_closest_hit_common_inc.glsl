@@ -1404,6 +1404,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// many samples of small weight that it keeps. Mirror chains (singular paths) stay exact.
 	if (get_total_bounces(ps.packed_bounces_flags) > 0u && !is_singular_path(ps.packed_bounces_flags)) {
 		m.roughness = max(m.roughness, get_rt_param(RT_PARAM_SECONDARY_ROUGHNESS_MIN));
+		// A surface lighting another reflects no more than reaches it. The rasterizer never asks: an ALBEDO over 1 is
+		// only a brighter pixel there. Here it would make light, and a shader can return one without meaning to: a
+		// contrast curve tuned on filtered texels (pow(texel / mean, 9) on a road) reads the finest mip at a rough
+		// bounce, which has no footprint, and returned reflectances of 70 that lit a car's paint ten times over.
+		m.albedo = clamp(m.albedo, vec3(0.0), vec3(1.0));
 	}
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
