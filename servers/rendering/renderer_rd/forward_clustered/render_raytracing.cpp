@@ -5975,6 +5975,8 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 				Math::deg_to_rad(ls->light_get_param(base, RSE::LIGHT_PARAM_SIZE) * 0.5f), // Half-angle in radians.
 				ls->light_get_param(base, RSE::LIGHT_PARAM_SPECULAR), 0.0f,
 				ls->light_get_path_traced_shadow_opacity(base, 0.0f));
+		// The sun under water: a project names it by its node's position, as it does the others.
+		r_light_data[rt_light_count].caustics_layer = _rt_light_caustics_layer(xform.origin);
 		rt_light_count++;
 	}
 
