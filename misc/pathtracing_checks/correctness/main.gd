@@ -39,6 +39,16 @@ extends Node3D
 #                      glints; prints the share of glint pixels (over 1.5 times the mean) and the mean in the lower half.
 #                      --ptbias=<f> sets rendering/pathtracing/texture_mipmap_bias (-2 is what the raster's DLSS bias
 #                      gave the tracer at half size before it kept its own samplers).
+#   --case=emissivetex a dim world and a panel whose emission is a fine pattern (stripes and a grid, energy 4 over a dark
+#                      base): with --rr the pattern should stay as sharp as without the denoiser; prints the pattern's
+#                      contrast (the bright stripes' mean over the dark ones') across the panel's middle.
+#   --case=tailgate   the game truck's paint (charcoal metallic 0.72, roughness 0.26, clear coat 0.42) on an upright panel
+#                      seen from above and behind as the chase camera sees the tailgate, over a sunlit grey floor, the
+#                      picture kept linear (HDR 2D): prints the panel's mean and 99th percentile over a patch. Compare
+#                      no upscaler at --spp=64 against --sr and --rr (--spp=1): all three should agree on the mean.
+#                      --bumper adds the truck's chrome step bumper below and behind it, the sun behind the camera:
+#                      its sun glare thrown onto the panel is rare bright samples that --sr loses a third of;
+#                      --ptset=secondary_roughness_min:0.4 (path regularization) should bring --sr to the reference.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -48,6 +58,8 @@ var shot := ""
 var which := "emissive"
 var probes: Array[Vector2] = []
 var moving_wall: Node3D = null   # glassmove: the checker wall slides sideways 1.5 m/s behind the glass ball
+var pattern := false             # emissivetex: the emissive stripes' contrast across the panel's middle
+var patch := Rect2()               # tailgate: a patch whose linear mean and 99th percentile are printed
 var measure := false             # grazing: the glint share and mean of the lower half
 var moving_cam: Camera3D = null  # panemove: the camera slides sideways, looking at the same point
 
@@ -72,6 +84,12 @@ func _ready():
 		get_viewport().set("scaling_3d_mode", 6)
 		get_viewport().set("scaling_3d_scale", 0.5)
 	for a in args:
+		if a.begins_with("--ptdebug="):
+			env.set("pathtracing_debug_mode", int(a.substr(10)))   # --ptdebug=<n>: Environment.pathtracing_debug_mode
+		if a.begins_with("--ptset="):
+			# --ptset=<key>:<value>: rendering/pathtracing/<key> (repeatable)
+			var kv := a.substr(8).split(":")
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], float(kv[1]))
 		if a.begins_with("--ptbias="):
 			ProjectSettings.set_setting("rendering/pathtracing/texture_mipmap_bias", float(a.substr(9)))
 	if args.has("--rr"):
@@ -98,7 +116,7 @@ func _ready():
 	for m in [[1, 1.5, Vector3.ZERO], [2, 1.5, Vector3(0.2, 1.5, 3.0)], [3, 1.5, Vector3(2.0, 0.6, 0.3)]]:
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_index_of_refraction" % m[0], RenderingServer.GLOBAL_VAR_TYPE_FLOAT, m[1])
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_absorption_per_m" % m[0], RenderingServer.GLOBAL_VAR_TYPE_VEC3, m[2])
-	if which != "skynocube" and which != "bgcolor" and which != "grazing":
+	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate":
 		_floor()
 	match which:
 		"emissive":
@@ -284,6 +302,52 @@ func _ready():
 			cam.position = Vector3(0, 1.2, 18)
 			cam.look_at(Vector3(0, 0, 0))
 			measure = true
+		"emissivetex":
+			env.sky.sky_material.energy_multiplier = 0.05
+			sun.light_energy = 0.05
+			var img := Image.create(128, 128, false, Image.FORMAT_RGB8)
+			for y in 128:
+				for x in 128:
+					var on := (x / 4) % 2 == 0 or (y % 32) < 2
+					img.set_pixel(x, y, Color(1.0, 0.6, 0.2) if on else Color(0.05, 0.03, 0.01))
+			img.generate_mipmaps()
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.05, 0.05, 0.05)
+			m.emission_enabled = true
+			m.emission_texture = ImageTexture.create_from_image(img)
+			m.emission_energy_multiplier = 4.0
+			var b := _box(Vector3(0, 1.0, 1.0), m)
+			b.scale = Vector3(3.0, 1.6, 0.1)
+			pattern = true
+		"tailgate":
+			get_viewport().use_hdr_2d = true
+			var fm := StandardMaterial3D.new()
+			fm.albedo_color = Color(0.25, 0.22, 0.18)
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.105, 0.112, 0.118).linear_to_srgb()
+			m.metallic = 0.72
+			m.roughness = 0.26
+			m.clearcoat_enabled = true
+			m.clearcoat = 0.42
+			m.clearcoat_roughness = 0.2
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			var b := _box(Vector3(0, 0.9, 0), m)
+			b.scale = Vector3(1.6, 0.6, 0.05)
+			if args.has("--bumper"):
+				# the truck's chrome step bumper below and behind the tailgate (glTF "Chrome": 0.65 0.68 0.70, metallic 1,
+				# roughness 0.19), the sun from behind the camera so its top throws the sun forward onto the panel
+				var cm := StandardMaterial3D.new()
+				cm.albedo_color = Color(0.65, 0.68, 0.70).linear_to_srgb()
+				cm.metallic = 1.0
+				cm.roughness = 0.19
+				var bump := _box(Vector3(0, 0.5, 0.3), cm)
+				bump.scale = Vector3(1.8, 0.2, 0.4)
+			sun.rotation_degrees = Vector3(-35, 20, 0) if args.has("--bumper") else Vector3(-45, -60, 0)
+			cam.position = Vector3(0, 3.0, 4.5)
+			cam.look_at(Vector3(0, 0.9, 0))
+			patch = Rect2(0.44, 0.44, 0.12, 0.08)
+			_floor()
+			(get_children().back() as MeshInstance3D).material_override = fm
 		"fluor":
 			env.sky.sky_material.energy_multiplier = 0.02
 			sun.light_energy = 0.0
@@ -431,6 +495,32 @@ func _process(_d):
 			for pr in probes:
 				var c := img.get_pixel(int(pr.x * img.get_width()), int(pr.y * img.get_height()))
 				out += " (%.3f %.3f %.3f)" % [c.r, c.g, c.b]
+			if patch.size.x > 0.0:
+				var vals := PackedFloat32Array()
+				var sum := Vector3.ZERO
+				for y in range(int(patch.position.y * img.get_height()), int(patch.end.y * img.get_height())):
+					for x in range(int(patch.position.x * img.get_width()), int(patch.end.x * img.get_width())):
+						var c := img.get_pixel(x, y)
+						sum += Vector3(c.r, c.g, c.b)
+						vals.append((c.r + c.g + c.b) / 3.0)
+				vals.sort()
+				sum /= vals.size()
+				out += " patch mean (%.4f %.4f %.4f) p99 %.3f" % [sum.x, sum.y, sum.z, vals[int(vals.size() * 0.99)]]
+			if pattern:
+				# a row across the panel's middle: the brighter half of its pixels over the darker half
+				var row := PackedFloat32Array()
+				var yy := int(img.get_height() * 0.5)
+				for x in range(int(img.get_width() * 0.4), int(img.get_width() * 0.6)):
+					var c := img.get_pixel(x, yy)
+					row.append((c.r + c.g + c.b) / 3.0)
+				row.sort()
+				var lo := 0.0
+				var hi := 0.0
+				var half := row.size() / 2
+				for i in half:
+					lo += row[i]
+					hi += row[row.size() - 1 - i]
+				out += " contrast %.2f (bright %.3f dark %.3f)" % [hi / maxf(lo, 1e-4), hi / half, lo / half]
 			if measure:
 				# the lower half's middle: mean, and the share of glints (a pixel over 1.5 times the mean)
 				var vals := PackedFloat32Array()
