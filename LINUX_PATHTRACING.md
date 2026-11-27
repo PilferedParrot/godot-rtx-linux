@@ -267,9 +267,9 @@ first written as.
 | Caustics volume, reflection under water; the sun in the volume | Kees Tucker; ours after him | c5a7347894; e6e2a0d67b |
 | Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
 | Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
-| Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 19fbafdc5c |
-| The overlay's instances in the raster list the base leaves empty | ours | c2c7723bc3 |
-| Storage buffers shared with CUDA | Kees Tucker | b41712d54d |
+| Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 99bc7d8f9b |
+| The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |
+| Storage buffers shared with CUDA | Kees Tucker | 48da6ebd79 |
 | The normal-roughness buffer from primary hits; the orthogonal-camera DLSS constant | ours, after bailaiOWO (`bailaiOWO/rtx-godot` f1df9c1d88, e4a6c46ac6) | 1b0665e999, 7f8395cd76 |
 | Custom hit shaders: derivatives, `IN_SHADOW_PASS`, array uniforms, `source_color`, `rt_closed_shadow`, lanes and shadow hulls, per-instance opacity in shadow rays | ours | (0002), (0006), (0014), (0016), (0018), (0019), (0030), (0032) |
 | MultiMeshes: per-instance `MODEL_MATRIX`, compressed meshes merged, merged when settled, expired entries swept | ours | (0003), (0008), (0010), (0035) |
