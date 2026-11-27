@@ -14,6 +14,9 @@ extends Node3D
 #                      single-scattered light; raster draws a dark box.
 #   --case=glassmove  glass with the checker wall sliding to and fro behind the ball: with --rr, the wall seen
 #                      through the ball should not ghost or smear.
+#   --case=panemove   a thick glass slab turned 55 degrees before a still checker wall, the camera sliding to and fro
+#                      (--still: the camera stays): with --mv the wall seen through the slab moves as the wall beside it
+#                      does (still: no colour anywhere); with --rr it should not smear.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -23,6 +26,7 @@ var shot := ""
 var which := "emissive"
 var probes: Array[Vector2] = []
 var moving_wall: Node3D = null   # glassmove: the checker wall slides sideways 1.5 m/s behind the glass ball
+var moving_cam: Camera3D = null  # panemove: the camera slides sideways, looking at the same point
 
 func _ready():
 	var args := OS.get_cmdline_user_args()
@@ -110,6 +114,39 @@ func _ready():
 			s.position = Vector3(1.2, 0.5, 0)
 			s.material_override = m
 			add_child(s)
+		"panemove":
+			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					img.set_pixel(x, y, Color(0.9, 0.9, 0.9) if ((x / 8) + (y / 8)) % 2 == 0 else Color(0.1, 0.2, 0.8))
+			var wall_m := StandardMaterial3D.new()
+			wall_m.albedo_texture = ImageTexture.create_from_image(img)
+			var wall := MeshInstance3D.new()
+			var wm := BoxMesh.new()
+			wm.size = Vector3(6, 3, 0.1)
+			wall.mesh = wm
+			wall.position = Vector3(0, 1.5, -2.0)
+			wall.material_override = wall_m
+			add_child(wall)
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 0;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var gm := ShaderMaterial.new()
+			gm.shader = sh
+			gm.set_shader_parameter("rt_medium", 1)
+			var slab := MeshInstance3D.new()
+			var sm := BoxMesh.new()
+			sm.size = Vector3(2.0, 1.8, 0.3)
+			slab.mesh = sm
+			slab.position = Vector3(0, 1.1, 1.2)
+			var angle := 55.0
+			for a in args:
+				if a.begins_with("--pane-angle="): angle = float(a.substr(13))
+			slab.rotation_degrees = Vector3(0, angle, 0)
+			slab.material_override = gm
+			add_child(slab)
+			if not args.has("--still"):
+				moving_cam = cam
+			probes = [Vector2(0.5, 0.45), Vector2(0.15, 0.3)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
@@ -221,6 +258,9 @@ func _box(p: Vector3, m: Material) -> MeshInstance3D:
 
 func _process(_d):
 	frames += 1
+	if moving_cam != null:
+		moving_cam.position.x = sin(frames * 0.05) * 1.0
+		moving_cam.look_at(Vector3(0, 0.8, 0))
 	if moving_wall != null:
 		moving_wall.position.x = sin(frames * 0.05) * 1.2
 	if frames == want:
