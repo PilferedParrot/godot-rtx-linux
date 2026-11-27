@@ -5263,7 +5263,10 @@
 		<constant name="LIGHT_PARAM_CONTACT_SHADOW_BLUR" value="21" enum="LightParam">
 			Blurs the edges of the contact shadow. [code]0.0[/code] produces sharp shadows; higher values increase the noise magnitude.
 		</constant>
-		<constant name="LIGHT_PARAM_MAX" value="22" enum="LightParam">
+		<constant name="LIGHT_PARAM_VIOLET_ENERGY" value="22" enum="LightParam">
+			The light's violet and ultraviolet output, as a multiplier on [constant LIGHT_PARAM_ENERGY]. It makes a surface's [code]FLUORESCENCE[/code] glow, and it is the only light that makes the blue of it glow. Only the path tracer uses it.
+		</constant>
+		<constant name="LIGHT_PARAM_MAX" value="23" enum="LightParam">
 			Represents the size of the [enum LightParam] enum.
 		</constant>
 		<constant name="SHADOW_RENDERER_RASTERIZER" value="1" enum="ShadowRenderer" is_bitfield="true">

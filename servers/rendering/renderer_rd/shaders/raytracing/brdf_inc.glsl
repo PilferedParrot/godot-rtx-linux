@@ -295,6 +295,7 @@ struct MaterialProperties {
 	float clearcoatRoughness;
 	float clearcoatF0; // The coat's reflectance against the medium the surface is in.
 	float subsurface; // SSS_STRENGTH; share of the diffuse light that leaves the surface somewhere else.
+	float3 fluorescence; // FLUORESCENCE; see evalFluorescenceNdotL.
 	uint diffuseMode; // GODOT_DIFFUSE_*
 	uint specularMode; // GODOT_SPECULAR_*
 };
@@ -1135,6 +1136,26 @@ float evalClearcoatNdotL(BrdfData data, MaterialProperties material) {
 	float coatReflectance = clearcoatReflectance(material, data.LdotH);
 	data.F = float3(coatReflectance, coatReflectance, coatReflectance);
 	return evalMicrofacet(data).x;
+}
+
+// -------------------------------------------------------------------------
+//    Fluorescence
+// -------------------------------------------------------------------------
+
+// Fluorescence: a pigment soaks up light and gives it back at a longer
+// wavelength, evenly in every direction. So each colour comes from the mean of
+// the shorter ones arriving: red from green, blue and violet, green from blue
+// and violet, blue from violet. arrivingViolet is the violet and ultraviolet a
+// light says it has: RGB can't carry anything shorter than blue. Returns the
+// light given off, not a BRDF, because one colour of light turns into another.
+// Direct light only: a path's throughput is one number per colour and can't
+// carry the crossing, or the violet.
+float3 evalFluorescenceNdotL(float3 N, float3 L, MaterialProperties material, float3 arrivingLight, float arrivingViolet) {
+	float3 exciting = float3(
+			(arrivingLight.g + arrivingLight.b + arrivingViolet) / 3.0f,
+			0.5f * (arrivingLight.b + arrivingViolet),
+			arrivingViolet);
+	return material.fluorescence * exciting * (max(dot(N, L), 0.0f) * ONE_OVER_PI);
 }
 
 // Entry point for direct light: diffuse (including backlight) and specular, both times NdotL.
