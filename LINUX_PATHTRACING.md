@@ -18,8 +18,12 @@ commits.
 
 - An NVIDIA driver with Vulkan ray tracing: an RTX 20 series card or newer. RTX 50 cards need the open kernel modules.
 - 595.99.02 is the driver all of this was tested on. 615.71.09 (open modules) did not start on a 7.3 kernel here: the
-  module crashed while loading, in the kernel's device-memory cgroup registration, so the machine never reached a
-  desktop. Keep the older driver's packages at hand when trying a newer one.
+  module crashed while loading, so the machine never reached a desktop. Linux 7.3 changed the first argument of
+  `dmem_cgroup_register_region()` from the region's size to a pointer to a `struct dmem_cgroup_init`, and 615.71.09
+  still passes the size. GCC 14 refuses to build that; GCC 13 (Ubuntu 24.04, Mint 22) only warns, so the module
+  builds and then faults in that call at boot. 615.78.08 is reported to build for both forms (not tried here). On a
+  7.3 kernel stay on 595 until your distribution offers 615.78.08 or later, and keep the older driver's packages at
+  hand when trying a newer one.
 - `bubblewrap` is only needed on a machine with two NVIDIA GPUs (section 5).
 
 ## 2. NVIDIA's DLSS SDK
