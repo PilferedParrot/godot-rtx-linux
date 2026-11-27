@@ -397,6 +397,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	// After this point clear_color has linear encoding.
+	if (rt_state) {
+		// A plain-colour background is only the raster clear colour: the radiance octmap the miss shader reads holds no
+		// sky, so traced rays that left the scene came out black. They see the clear colour instead.
+		RSE::EnvironmentBG rt_bg_mode = is_environment(p_render_data->environment) ? environment_get_background(p_render_data->environment) : RSE::ENV_BG_CLEAR_COLOR;
+		rt_state->background_color_enabled = !p_render_data->transparent_bg && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_OVERDRAW &&
+				(rt_bg_mode == RSE::ENV_BG_COLOR || rt_bg_mode == RSE::ENV_BG_CLEAR_COLOR);
+		rt_state->background_color = clear_color;
+	}
 	RSE::ViewportMSAA msaa = rb->get_msaa_3d();
 	bool use_msaa = msaa != RSE::VIEWPORT_MSAA_DISABLED;
 

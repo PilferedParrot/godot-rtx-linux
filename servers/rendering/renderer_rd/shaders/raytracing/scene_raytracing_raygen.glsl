@@ -474,18 +474,25 @@ void main() {
 	// runs and comes out of sky.glsl already fogged and in render-buffer
 	// luminance, so it takes neither the IBL normalization nor the fog mix below.
 	vec3 sky_color;
-	if (get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+	// A plain-colour background (BG_COLOR, BG_CLEAR_COLOR) has no sky in the radiance octmap: every ray that leaves
+	// the scene sees the raster's clear colour, fogged as the raster's fog-only sky pass fogs it.
+	bool background_color = get_rt_param(RT_PARAM_BACKGROUND_COLOR_ENABLED) > 0.5;
+	if (!background_color && get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
 		sky_color = texelFetch(sampler2D(sky_screen_texture, radiance_sampler), ivec2(gl_LaunchIDEXT.xy), 0).rgb;
 	} else {
 		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
 
-		sky_color = radiance_octmap_sample(sky_uv, 0.0);
-		sky_color *= scene_data_block.data.IBL_exposure_normalization;
+		if (background_color) {
+			sky_color = vec3(get_rt_param(RT_PARAM_BACKGROUND_COLOR_R), get_rt_param(RT_PARAM_BACKGROUND_COLOR_G), get_rt_param(RT_PARAM_BACKGROUND_COLOR_B));
+		} else {
+			sky_color = radiance_octmap_sample(sky_uv, 0.0);
+			sky_color *= scene_data_block.data.IBL_exposure_normalization;
+		}
 
 		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 			vec3 fog_color = scene_data_block.data.fog_light_color;
 
-			if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+			if (!background_color && scene_data_block.data.fog_aerial_perspective > 0.0) {
 				vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
 				sky_fog *= scene_data_block.data.IBL_exposure_normalization;
 				fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);

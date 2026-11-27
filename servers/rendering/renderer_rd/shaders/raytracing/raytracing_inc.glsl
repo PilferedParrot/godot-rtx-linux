@@ -43,6 +43,10 @@
 #define RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT 20 // rt_params[5].x - peel budget on other indirect segments
 #define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (0 = none)
 #define RT_PARAM_LEAF_TRANSMISSION 22 // rt_params[5].z - 1: BACKLIGHT is a diffuse transmittance (rendering/pathtracing/leaf_transmission)
+#define RT_PARAM_BACKGROUND_COLOR_ENABLED 23 // rt_params[5].w - 1: misses see the plain background colour below, not the sky
+#define RT_PARAM_BACKGROUND_COLOR_R 24 // rt_params[6].x - background colour, linear, energy and exposure applied
+#define RT_PARAM_BACKGROUND_COLOR_G 25 // rt_params[6].y
+#define RT_PARAM_BACKGROUND_COLOR_B 26 // rt_params[6].z
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23

@@ -1,0 +1,130 @@
+extends Node3D
+# Small correctness cases for the path tracer, each against the rasterizer with --raster.
+#   --case=emissive    three texture-less emissive boxes, energy 1, 4 and 16, in a dim world: three brightnesses.
+#   --case=skynocube   sky background with ambient and reflection sources disabled: the sky keeps its gradient.
+#   --case=bgcolor     Environment.BG_COLOR (blue) background: blue, not black.
+#   --case=castshadow  two boxes over the floor, the left with cast_shadow off: only the right one shadows the floor.
+#   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
+#   --case=vertex      a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
+#                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
+# --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
+var frames := 0
+var want := 60
+var shot := ""
+var which := "emissive"
+var probes: Array[Vector2] = []
+
+func _ready():
+	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a.begins_with("--shot="): shot = a.substr(7)
+		if a.begins_with("--frames="): want = int(a.substr(9))
+		if a.begins_with("--case="): which = a.substr(7)
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = Sky.new()
+	env.sky.sky_material = ProceduralSkyMaterial.new()
+	env.set("pathtracing_enabled", not args.has("--raster"))
+	env.set("pathtracing_denoiser", 0)
+	env.set("pathtracing_samples_per_pixel", 4)
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	sun.shadow_enabled = true
+	add_child(sun)
+	var cam := Camera3D.new()
+	cam.position = Vector3(0, 2.5, 6)
+	add_child(cam)
+	cam.look_at(Vector3(0, 0.5, 0))
+	if which != "skynocube" and which != "bgcolor":
+		_floor()
+	match which:
+		"emissive":
+			env.sky.sky_material.energy_multiplier = 0.05
+			sun.light_energy = 0.05
+			for i in 3:
+				var m := StandardMaterial3D.new()
+				m.albedo_color = Color(0.05, 0.05, 0.05)
+				m.emission_enabled = true
+				m.emission = Color(1.0, 0.5, 0.2)
+				m.emission_energy_multiplier = [1.0, 4.0, 16.0][i]
+				_box(Vector3(i * 2.0 - 2.0, 0.5, 0), m)
+			probes = [Vector2(0.27, 0.55), Vector2(0.5, 0.55), Vector2(0.73, 0.55)]
+		"skynocube":
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			cam.position = Vector3(0, 1, 0)
+			cam.rotation_degrees = Vector3(10, 0, 0)
+			probes = [Vector2(0.5, 0.05), Vector2(0.5, 0.5), Vector2(0.5, 0.95)]
+		"bgcolor":
+			env.background_mode = Environment.BG_COLOR
+			env.background_color = Color(0.2, 0.4, 0.8)
+			var m := StandardMaterial3D.new()
+			_box(Vector3(0, 0.5, 0), m)
+			probes = [Vector2(0.1, 0.1), Vector2(0.9, 0.9), Vector2(0.5, 0.55)]
+		"castshadow":
+			sun.rotation_degrees = Vector3(-90, 0, 0)
+			var m := StandardMaterial3D.new()
+			var left := _box(Vector3(-1.5, 1.2, 0), m)
+			left.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_box(Vector3(1.5, 1.2, 0), m)
+			# floor straight under each box, in front of it as the camera sees it
+			probes = [Vector2(0.27, 0.72), Vector2(0.73, 0.72)]
+		"triplanar":
+			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					img.set_pixel(x, y, Color(0.9, 0.9, 0.9) if ((x / 8) + (y / 8)) % 2 == 0 else Color(0.8, 0.1, 0.1))
+			var m := StandardMaterial3D.new()
+			m.albedo_texture = ImageTexture.create_from_image(img)
+			m.uv1_triplanar = true
+			m.uv1_scale = Vector3(2, 2, 2)
+			_box(Vector3(-1.2, 0.5, 0), m)
+			var s := MeshInstance3D.new()
+			s.mesh = SphereMesh.new()
+			s.position = Vector3(1.2, 0.5, 0)
+			s.material_override = m
+			add_child(s)
+		"vertex":
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nvarying float rest_y;\nvoid vertex() { rest_y = VERTEX.y; VERTEX.y += 0.4 * sin(VERTEX.x * 3.0); }\nvoid fragment() { ALBEDO = rest_y > 0.1 ? vec3(0.9, 0.1, 0.1) : (rest_y < -0.1 ? vec3(0.1, 0.1, 0.9) : vec3(0.2, 0.7, 0.3)); }\n"
+			var m := ShaderMaterial.new()
+			m.shader = sh
+			var pm := PlaneMesh.new()
+			pm.size = Vector2(4, 2)
+			pm.subdivide_width = 64
+			var p := MeshInstance3D.new()
+			p.mesh = pm
+			p.position = Vector3(0, 0.8, 0)
+			p.material_override = m
+			add_child(p)
+
+func _floor():
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(40, 40)
+	var ground := MeshInstance3D.new()
+	ground.mesh = plane
+	add_child(ground)
+
+func _box(p: Vector3, m: Material) -> MeshInstance3D:
+	var b := MeshInstance3D.new()
+	b.mesh = BoxMesh.new()
+	b.position = p
+	b.material_override = m
+	add_child(b)
+	return b
+
+func _process(_d):
+	frames += 1
+	if frames == want:
+		if shot != "":
+			var img := get_viewport().get_texture().get_image()
+			img.save_png(shot)
+			var out := "PT-CHECK " + which
+			for pr in probes:
+				var c := img.get_pixel(int(pr.x * img.get_width()), int(pr.y * img.get_height()))
+				out += " (%.3f %.3f %.3f)" % [c.r, c.g, c.b]
+			print(out)
+		get_tree().quit()
