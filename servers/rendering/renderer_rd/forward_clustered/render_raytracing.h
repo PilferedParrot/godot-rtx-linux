@@ -1147,6 +1147,11 @@ struct RTViewportState {
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
 	// misses should read it instead of the prefiltered radiance octmap.
 	bool sky_screen_enabled = false;
+
+	// Set per frame: the background is a plain colour (BG_COLOR, BG_CLEAR_COLOR), which the rasterizer clears to and
+	// the radiance octmap does not hold; rays that leave the scene see it. Linear, as the raster clear colour.
+	bool background_color_enabled = false;
+	Color background_color;
 };
 
 class RenderRaytracing {
