@@ -159,6 +159,7 @@ public:
 	static constexpr int RT_PARAM_BACKGROUND_COLOR_R = 26; // That colour, linear, with the background energy and exposure normalization.
 	static constexpr int RT_PARAM_BACKGROUND_COLOR_G = 27;
 	static constexpr int RT_PARAM_BACKGROUND_COLOR_B = 28;
+	static constexpr int RT_PARAM_SECONDARY_ROUGHNESS_MIN = 29; // rendering/pathtracing/secondary_roughness_min.
 
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {

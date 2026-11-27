@@ -47,6 +47,7 @@
 #define RT_PARAM_BACKGROUND_COLOR_R 26 // rt_params[6].z - background colour, linear, energy and exposure applied
 #define RT_PARAM_BACKGROUND_COLOR_G 27 // rt_params[6].w
 #define RT_PARAM_BACKGROUND_COLOR_B 28 // rt_params[7].x
+#define RT_PARAM_SECONDARY_ROUGHNESS_MIN 29 // rt_params[7].y - least roughness past a non-singular bounce (path regularization)
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23

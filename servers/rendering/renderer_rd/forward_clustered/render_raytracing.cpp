@@ -6274,6 +6274,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BACKGROUND_COLOR_R] = p_state->background_color.r;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BACKGROUND_COLOR_G] = p_state->background_color.g;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BACKGROUND_COLOR_B] = p_state->background_color.b;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SECONDARY_ROUGHNESS_MIN] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/secondary_roughness_min");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));

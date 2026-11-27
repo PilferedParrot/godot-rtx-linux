@@ -1397,6 +1397,14 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+	// Path regularization (rendering/pathtracing/secondary_roughness_min): a surface reached past a rough or diffuse
+	// bounce is shaded no smoother than this. A smooth surface's sun highlight seen through a rough bounce (a chrome
+	// bumper's glare on the paint above it) arrives as rare samples of great weight; a temporal upscaler (DLSS super
+	// resolution) takes them for aliasing and drops most of their energy. Widening the highlight spreads it over
+	// many samples of small weight that it keeps. Mirror chains (singular paths) stay exact.
+	if (get_total_bounces(ps.packed_bounces_flags) > 0u && !is_singular_path(ps.packed_bounces_flags)) {
+		m.roughness = max(m.roughness, get_rt_param(RT_PARAM_SECONDARY_ROUGHNESS_MIN));
+	}
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
 	ps.exit_shift_m = 0.0;
