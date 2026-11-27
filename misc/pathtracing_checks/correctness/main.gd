@@ -36,6 +36,10 @@ func _ready():
 	env.sky.sky_material = ProceduralSkyMaterial.new()
 	env.set("pathtracing_enabled", not args.has("--raster"))
 	env.set("pathtracing_denoiser", 1 if args.has("--rr") else 0)
+	if args.has("--mv"):
+		# --mv: every pixel coloured by its motion vector (hue the way, brightness how far; black still, white NaN)
+		ProjectSettings.set_setting("rendering/pathtracing/debug_motion_vectors_per_pixel", true)
+		get_viewport().debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
 	if args.has("--rr"):
 		# --rr: DLSS ray reconstruction from half the output's size (the 5070 Ti needs the other NVIDIA GPUs hidden:
 		# LINUX_PATHTRACING.md, "Two NVIDIA GPUs")
