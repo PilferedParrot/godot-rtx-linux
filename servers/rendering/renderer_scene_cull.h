@@ -1168,6 +1168,9 @@ public:
 		bool rt_enabled = false;
 		AABB rt_aabb;
 		bool raster_list_used = true;
+		// rt_raster_overlay_layers keeps instances on these layers out of the TLAS; the path-traced renderer
+		// rasterizes them over the upscaled frame instead.
+		uint32_t rt_raster_overlay_layers = 0;
 	} cull;
 
 	struct VisibilityCullData {
