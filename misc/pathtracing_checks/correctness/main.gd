@@ -17,6 +17,10 @@ extends Node3D
 #   --case=panemove   a thick glass slab turned 55 degrees before a still checker wall, the camera sliding to and fro
 #                      (--still: the camera stays): with --mv the wall seen through the slab moves as the wall beside it
 #                      does (still: no colour anywhere); with --rr it should not smear.
+#   --case=water      a pool of water (medium 5: index 1.33, absorbing red most) over a checker floor and a box, under the
+#                      sun; --caustics adds a made-up caustics volume (rt_caustics_volume: bright and dark bands across
+#                      x) matched to the sun by rt_caustics_light_0_position: traced, the floor and the box under water
+#                      show the bands in the sunlight and none in shadow or out of the water.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -147,6 +151,46 @@ func _ready():
 			if not args.has("--still"):
 				moving_cam = cam
 			probes = [Vector2(0.5, 0.45), Vector2(0.15, 0.3)]
+		"water":
+			RenderingServer.global_shader_parameter_add("rt_medium_5_index_of_refraction", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.33)
+			RenderingServer.global_shader_parameter_add("rt_medium_5_absorption_per_m", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.9, 0.2, 0.08))
+			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					img.set_pixel(x, y, Color(0.8, 0.8, 0.7) if ((x / 8) + (y / 8)) % 2 == 0 else Color(0.6, 0.15, 0.1))
+			var tile_m := StandardMaterial3D.new()
+			tile_m.albedo_texture = ImageTexture.create_from_image(img)
+			var tile := _box(Vector3(0, 0.01, 0), tile_m)
+			tile.scale = Vector3(4.0, 0.02, 3.0)
+			var cube_m := StandardMaterial3D.new()
+			cube_m.albedo_color = Color(0.9, 0.9, 0.9)
+			var cube := _box(Vector3(0.6, 0.3, 0.2), cube_m)
+			cube.scale = Vector3(0.6, 0.6, 0.6)
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 5;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var wm := ShaderMaterial.new()
+			wm.shader = sh
+			var water := _box(Vector3(0, 0.45, 0), wm)
+			water.scale = Vector3(4.0, 0.9, 3.0)
+			if args.has("--caustics"):
+				# 32 x 32 texels across x and z, 4 slices up y for the one light: bands across x, 0.2 to 2.6
+				var slices: Array[Image] = []
+				for k in 4:
+					var sl := Image.create(32, 32, false, Image.FORMAT_RF)
+					for v in 32:
+						for u in 32:
+							sl.set_pixel(u, v, Color(1.4 + 1.2 * sin(u * 0.8), 0, 0))
+					slices.append(sl)
+				var vol := ImageTexture3D.new()
+				vol.create(Image.FORMAT_RF, 32, 32, 4, false, slices)
+				RenderingServer.global_shader_parameter_add("rt_caustics_volume", RenderingServer.GLOBAL_VAR_TYPE_SAMPLER3D, vol)
+				RenderingServer.global_shader_parameter_add("rt_caustics_volume_min_m", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(-2.0, 0.0, -1.5))
+				RenderingServer.global_shader_parameter_add("rt_caustics_volume_max_m", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(2.0, 0.9, 1.5))
+				RenderingServer.global_shader_parameter_add("rt_caustics_slices_per_light", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 4.0)
+				RenderingServer.global_shader_parameter_add("rt_caustics_light_0_position", RenderingServer.GLOBAL_VAR_TYPE_VEC3, sun.position)
+			cam.position = Vector3(0, 2.6, 3.4)
+			cam.look_at(Vector3(0, 0.2, 0))
+			probes = [Vector2(0.3, 0.6), Vector2(0.6, 0.5)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
