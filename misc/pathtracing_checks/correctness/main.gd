@@ -60,6 +60,14 @@ extends Node3D
 #                      --mv motion on the bending half only; with --rr no smear (--still holds the pose).
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
+#   --case=overlay   rendering/pathtracing/raster_overlay_layers = layer 2: orange spheres and thin rods on layer 2 are
+#                      rasterized over the traced frame. The near sphere in front of the box shows, the one behind the box
+#                      does not, the one behind the glass slab shows through it (unrefracted), the lit one at the left
+#                      is lit; the rods stay unbroken (with --rr: 4x MSAA, their depth traced at each sample) and pass
+#                      behind the box. Prints each sphere's centre pixel (near, behind, glass, lit): behind must be the box.
+#   --case=slab      a thin slab (one quad, uniform int rt_slab_medium = 2, rt_slab_thickness_m 0.1) on the left and a box
+#                      of the same glass 0.1 m thick on the right, both turned 40 degrees before a checker wall: traced,
+#                      the two tint and shift the wall alike (--noshift: the slab's ray not shifted, rt_slab_shifts_ray).
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
 var want := 60
@@ -325,6 +333,96 @@ func _ready():
 			s.position = Vector3(1.2, 0.5, 0)
 			s.material_override = m
 			add_child(s)
+		"overlay":
+			ProjectSettings.set_setting("rendering/pathtracing/raster_overlay_layers", 2)
+			var wall_img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					wall_img.set_pixel(x, y, Color(0.9, 0.9, 0.9) if ((x / 8) + (y / 8)) % 2 == 0 else Color(0.1, 0.2, 0.8))
+			var wall_m := StandardMaterial3D.new()
+			wall_m.albedo_texture = ImageTexture.create_from_image(wall_img)
+			var wall := _box(Vector3(0, 1.5, -2.5), wall_m)
+			wall.scale = Vector3(8, 3, 0.1)
+			var box_m := StandardMaterial3D.new()
+			box_m.albedo_color = Color(0.8, 0.8, 0.8)
+			_box(Vector3(0, 0.5, 0), box_m)
+			var gsh := Shader.new()
+			gsh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 0;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var gm := ShaderMaterial.new()
+			gm.shader = gsh
+			gm.set_shader_parameter("rt_medium", 1)
+			var pane := _box(Vector3(1.8, 0.8, 1.0), gm)
+			pane.scale = Vector3(1.2, 1.2, 0.2)
+			var unlit := StandardMaterial3D.new()
+			unlit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			unlit.albedo_color = Color(1.0, 0.45, 0.05)
+			var lit := StandardMaterial3D.new()
+			lit.albedo_color = Color(1.0, 0.45, 0.05)
+			var spots := [Vector3(0, 0.6, 1.0), Vector3(0, 0.6, -1.0), Vector3(1.8, 0.7, 0.0), Vector3(-1.8, 0.5, 0.0)]
+			for i in spots.size():
+				var s := MeshInstance3D.new()
+				var sm := SphereMesh.new()
+				sm.radius = 0.15
+				sm.height = 0.3
+				s.mesh = sm
+				s.position = spots[i]
+				s.material_override = lit if i == 3 else unlit
+				s.layers = 2
+				add_child(s)
+			for r in [[Vector3(-0.9, 1.0, 0.5), Vector3.ZERO], [Vector3(0, 0.5, -0.8), Vector3(0, 0, 90)]]:
+				var rod := MeshInstance3D.new()
+				var cm := CylinderMesh.new()
+				cm.top_radius = 0.006
+				cm.bottom_radius = 0.006
+				cm.height = 3.0
+				rod.mesh = cm
+				rod.position = r[0]
+				rod.rotation_degrees = r[1]
+				rod.material_override = unlit
+				rod.layers = 2
+				add_child(rod)
+			cam.position = Vector3(0, 1.6, 4.0)
+			cam.look_at(Vector3(0, 0.6, 0))
+			var vs := get_viewport().get_visible_rect().size
+			for pt in spots:
+				probes.append(cam.unproject_position(pt) / vs)
+		"slab":
+			var wall_img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+			for y in 64:
+				for x in 64:
+					wall_img.set_pixel(x, y, Color(0.9, 0.9, 0.9) if ((x / 4) + (y / 4)) % 2 == 0 else Color(0.1, 0.2, 0.8))
+			var wall_m := StandardMaterial3D.new()
+			wall_m.albedo_texture = ImageTexture.create_from_image(wall_img)
+			var wall := _box(Vector3(0, 1.5, -1.5), wall_m)
+			wall.scale = Vector3(8, 3, 0.1)
+			RenderingServer.global_shader_parameter_add("rt_medium_6_index_of_refraction", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.5)
+			RenderingServer.global_shader_parameter_add("rt_medium_6_absorption_per_m", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(8.0, 1.0, 4.0))
+			var ssh := Shader.new()
+			ssh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_slab_medium = 0;\nuniform float rt_slab_thickness_m = 0.0;\nuniform bool rt_slab_shifts_ray = true;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var sm := ShaderMaterial.new()
+			sm.shader = ssh
+			sm.set_shader_parameter("rt_slab_medium", 6)
+			sm.set_shader_parameter("rt_slab_thickness_m", 0.1)
+			sm.set_shader_parameter("rt_slab_shifts_ray", not args.has("--noshift"))
+			var quad := MeshInstance3D.new()
+			var qm := QuadMesh.new()
+			qm.size = Vector2(1.6, 1.6)
+			quad.mesh = qm
+			quad.position = Vector3(-1.1, 1.0, 0.8)
+			quad.rotation_degrees = Vector3(0, 40, 0)
+			quad.material_override = sm
+			add_child(quad)
+			var bsh := Shader.new()
+			bsh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 0;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var bm := ShaderMaterial.new()
+			bm.shader = bsh
+			bm.set_shader_parameter("rt_medium", 6)
+			var thick := _box(Vector3(1.1, 1.0, 0.8), bm)
+			thick.scale = Vector3(1.6, 1.6, 0.1)
+			thick.rotation_degrees = Vector3(0, -40, 0)
+			cam.position = Vector3(0, 1.0, 4.5)
+			cam.look_at(Vector3(0, 1.0, 0))
+			probes = [Vector2(0.37, 0.5), Vector2(0.63, 0.5), Vector2(0.5, 0.1)]
 		"panemove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
