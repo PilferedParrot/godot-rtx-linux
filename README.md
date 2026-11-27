@@ -1,3 +1,9 @@
+> **This fork: path tracing, DLSS super resolution and ray reconstruction on Linux.**
+> It is NVIDIA's path-tracing Godot ([NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot)) with the commits that
+> bring DLSS to Linux and add to the path tracer. Start with [LINUX_PATHTRACING.md](LINUX_PATHTRACING.md): what to
+> install, how to build, how to switch it on, what works and what does not yet. Branch `linux-pt-dlss` is the current
+> line (Godot 4.8 beta); `linux-pt-dlss-4.6.3` is the older line for projects on Godot 4.6.3.
+
 # Godot Engine
 
 <p align="center">
