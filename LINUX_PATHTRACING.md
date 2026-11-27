@@ -25,7 +25,7 @@ DLSS on Linux runs on NVIDIA's NGX library from the DLSS SDK. None of the SDK is
 its licence (NVIDIA's RTX SDK licence, `LICENSE.txt` in the SDK) does not allow it to be redistributed on its own or
 under an open-source licence. You fetch it from NVIDIA yourself and, by using it, accept that licence. The build
 needs these files of release `v310.9.16`, each checked against the SHA-256 pinned in `misc/utility/ngx_sdk.py`:
-`LICENSE.txt`, ten headers under `include/`, `lib/Linux_x86_64/libnvsdk_ngx.a` and the two runtime libraries
+`LICENSE.txt`, eleven headers under `include/`, `lib/Linux_x86_64/libnvsdk_ngx.a` and the two runtime libraries
 `lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16` (super resolution) and `libnvidia-ngx-dlssd.so.310.9.16`
 (ray reconstruction).
 
@@ -34,12 +34,22 @@ which git ignores), or clone the SDK yourself and point the build at it:
 
     git clone --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS.git ~/nvidia-dlss-sdk
 
-and add `ngx_sdk_dir=$HOME/nvidia-dlss-sdk` to the build line. The files are checked by the same hashes either way.
+(or, for the Linux files only, about 850 MB:
+
+    git clone --depth 1 --branch v310.9.16 --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git ~/nvidia-dlss-sdk
+    git -C ~/nvidia-dlss-sdk sparse-checkout set --no-cone /LICENSE.txt /include/ /lib/Linux_x86_64/
+
+) and add `ngx_sdk_dir=$HOME/nvidia-dlss-sdk` to the build line. The files are checked by the same hashes either way.
 (Our own builds use the local copy.) If the SDK cannot be had, the build carries on without DLSS on Linux.
 
 ## 3. Build
 
-From a fresh clone of this repository, one line:
+Get this branch:
+
+    git clone --branch linux-pt-dlss --single-branch <this repository's URL> godot-pt
+    cd godot-pt
+
+Then, in that folder, one line:
 
     python3 -m venv .scons-venv && .scons-venv/bin/pip install scons && .scons-venv/bin/scons platform=linuxbsd target=editor -j$(nproc)
 
@@ -72,8 +82,11 @@ Then:
 
     bin/godot.linuxbsd.editor.x86_64 --path /path/to/project --verbose
 
-`--verbose` prints what DLSS found and the ray reconstruction check (section 5). With two NVIDIA GPUs, start it under
-the `bwrap` line of section 5.
+`--verbose` prints what DLSS found and the ray reconstruction check (section 5). Streamline's features are listed
+twice: the first list, all `eErrorFeatureNotSupported`, comes before NGX is loaded; what counts is the line
+`NGX: DLSS Super Resolution available, Ray Reconstruction available.` and the list after it (`DLSS supported`,
+`DLSS-RR supported`; frame generation, Reflex, PCL and NIS stay unsupported on Linux). With two NVIDIA GPUs, start it
+under the `bwrap` line of section 5.
 
 ## A small scene to try
 
@@ -238,32 +251,32 @@ first written as.
 | What | Solved by | Commits here |
 |---|---|---|
 | Path tracer, DLSS integration through Streamline (Windows) | NVIDIA, `NVIDIA-RTX/godot` | the base |
-| DLSS on Linux: Godot's Streamline calls implemented on NGX; the SDK fetched at build time by hash | Kees Tucker | fe25c8745f |
-| `scons ngx_sdk_dir=`, `GODOT_NGX_PATH`, preset K, the ray reconstruction check and fallback, the second GPU named | ours | af248c6fe0, 1e12127a23, 5fbfed6ae5, 41ff93b9e6, 25a211d77d |
-| The two-GPU cause and the `bwrap` way round | ours | bb2819db1f |
-| DLSS output ordered in the render graph | Stephane Pareilleux, NVIDIA pull request 14 | e22ec82044 |
-| DLSS vertical field of view and camera basis | GitHub `cb8010d6`, NVIDIA pull requests 17 and 18 | 26a14becad, fe0c88f37e |
-| DLSS under `--fixed-fps` and `--write-movie` | Kees Tucker | ebf7576377 |
-| `slSetConstants` once per frame token; the traced sky with cubemap sources disabled | Puddlefunk | 613ec68346, 172d014cf0 |
-| `vertex()` re-run from the rest position on captured geometry | Kees Tucker | 0eb709fa60 |
-| Glass and water: refraction, media, absorption, two-sided dielectrics, shared media, haze | Kees Tucker | 581582d682, b802302c6a, 7afd74eed7, 60a4ee473f, a4f3df2375 |
-| Shadow rays through dielectrics, summed optical depth | ours, after Kees Tucker | bd0670a91f |
-| Ray reconstruction's guides through glass and water; the path's own guides behind glass | Kees Tucker | 37aab43ccb, 82b58f369d |
-| Motion vectors through flat glass and water, reprojected through the crossings | ours, after Kees Tucker | e5f8c834f8 |
-| Per-pixel motion-vector view | Kees Tucker | 6500c6c43e |
-| Caustics volume, reflection under water; the sun in the volume | Kees Tucker; ours after him | 769d67e68a; f7d42148f6 |
-| Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 31a615d9aa; 91d810b8a2 |
-| Fluorescence and violet light | Kees Tucker | ea986e6689 |
-| Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | b12af0e85d, 8a412321c2 |
-| The overlay's instances in the raster list the base leaves empty | ours | b2aa255632 |
-| Storage buffers shared with CUDA | Kees Tucker | d790cf3664 |
-| The normal-roughness buffer from primary hits; the orthogonal-camera DLSS constant | ours, after bailaiOWO (`bailaiOWO/rtx-godot` f1df9c1d88, e4a6c46ac6) | d1d16d6ef1, a7856eb27b |
+| DLSS on Linux: Godot's Streamline calls implemented on NGX; the SDK fetched at build time by hash | Kees Tucker | 65839608ad |
+| `scons ngx_sdk_dir=`, `GODOT_NGX_PATH`, preset K, the ray reconstruction check and fallback, the second GPU named | ours | 4acff7031f, 7fe0a3da54, bf5fec2e52, 92bca6d04a, 74bf5b5294 |
+| The two-GPU cause and the `bwrap` way round | ours | e53b6420e2 |
+| DLSS output ordered in the render graph | Stephane Pareilleux, NVIDIA pull request 14 | 044901ad3b |
+| DLSS vertical field of view and camera basis | GitHub `cb8010d6`, NVIDIA pull requests 17 and 18 | be8ec5d49d, 4a8287d866 |
+| DLSS under `--fixed-fps` and `--write-movie` | Kees Tucker | 6182f9beed |
+| `slSetConstants` once per frame token; the traced sky with cubemap sources disabled | Puddlefunk | c2df6ac419, 9537a55fec |
+| `vertex()` re-run from the rest position on captured geometry | Kees Tucker | dc8177c6d3 |
+| Glass and water: refraction, media, absorption, two-sided dielectrics, shared media, haze | Kees Tucker | 19cf536998, a0d73ab2c5, 246a68b04f, c7afed84f4, d04ceebbda |
+| Shadow rays through dielectrics, summed optical depth | ours, after Kees Tucker | a485542bd5 |
+| Ray reconstruction's guides through glass and water; the path's own guides behind glass | Kees Tucker | 5291136e78, 67646a1d9c |
+| Motion vectors through flat glass and water, reprojected through the crossings | ours, after Kees Tucker | 485e080523 |
+| Per-pixel motion-vector view | Kees Tucker | 1c377c1428 |
+| Caustics volume, reflection under water; the sun in the volume | Kees Tucker; ours after him | c5a7347894; e6e2a0d67b |
+| Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
+| Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
+| Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 19fbafdc5c |
+| The overlay's instances in the raster list the base leaves empty | ours | c2c7723bc3 |
+| Storage buffers shared with CUDA | Kees Tucker | b41712d54d |
+| The normal-roughness buffer from primary hits; the orthogonal-camera DLSS constant | ours, after bailaiOWO (`bailaiOWO/rtx-godot` f1df9c1d88, e4a6c46ac6) | 1b0665e999, 7f8395cd76 |
 | Custom hit shaders: derivatives, `IN_SHADOW_PASS`, array uniforms, `source_color`, `rt_closed_shadow`, lanes and shadow hulls, per-instance opacity in shadow rays | ours | (0002), (0006), (0014), (0016), (0018), (0019), (0030), (0032) |
 | MultiMeshes: per-instance `MODEL_MATRIX`, compressed meshes merged, merged when settled, expired entries swept | ours | (0003), (0008), (0010), (0035) |
 | Hit groups compiled in parallel; worker texture uploads in pieces; motion from the transform last traced | ours | (0036), (0037), (0039) |
 | Memory by kind and the diagnostics in section 6 | ours | (0007), (0009), (0017), (0034) |
-| A plain-colour background seen by traced rays | ours | fb3a063153 |
-| Textures at the render pixel's ray cone; path regularization; a rough bounce reflects at most what reaches it | ours | f85f9e8261, d8daa47ad5, cdabe6f655 |
+| A plain-colour background seen by traced rays | ours | fe05850f45 |
+| Textures at the render pixel's ray cone; path regularization; a rough bounce reflects at most what reaches it | ours | ca0caf1c6a, 7c9552a104, dcb3e97c66 |
 
 `git log --format='%h %an %s' 1dd330f7a..` lists them all.
 
