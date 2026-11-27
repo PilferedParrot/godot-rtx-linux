@@ -3106,8 +3106,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						idata.instance_geometry->set_parent_fade_alpha(fade);
 					}
 
-					// Only the raster draw uses the pairings and the list; the path tracer gathers its own.
-					if (cull_data.cull->raster_list_used) {
+					// Only the raster draw uses the pairings and the list; the path tracer gathers its own. Instances
+					// on the raster overlay layers are drawn by the raster over the traced frame, so they join it.
+					const bool is_raster_overlay_instance = (idata.layer_mask & cull_data.cull->rt_raster_overlay_layers) != 0;
+					if (cull_data.cull->raster_list_used || is_raster_overlay_instance) {
 						if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT) && (idata.flags & InstanceData::FLAG_GEOM_LIGHTING_DIRTY)) {
 							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 							ERR_FAIL_NULL(geom->geometry_instance);
@@ -3515,6 +3517,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		Vector3 cam_origin = p_camera_data->main_transform.origin;
 		cull.rt_aabb = AABB(cam_origin - Vector3(z_far, z_far, z_far), Vector3(z_far, z_far, z_far) * 2.0);
 		cull.rt_raster_overlay_layers = uint32_t(int(GLOBAL_GET_CACHED(int, "rendering/pathtracing/raster_overlay_layers")));
+	} else {
+		cull.rt_raster_overlay_layers = 0;
 	}
 	cull.raster_list_used = !cull.rt_enabled || scene_render->pathtracing_uses_raster_list();
 
