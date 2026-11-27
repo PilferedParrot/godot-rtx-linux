@@ -194,6 +194,7 @@ for `backport/nvidia-pt-dlss-4.6.3`).
 | ours, after Kees Tucker | The caustics volume reaches directional lights (the sun). |
 | (Kees Tucker) | `CLEARCOAT`, `SSS_STRENGTH` (a random walk under the surface) in custom shaders; `rt_camera_medium` puts the camera in a medium. |
 | ours, after Kees Tucker | StandardMaterial3D's clear coat traced; the coat's roughness read as the rasterizer reads it; the coat in the ray reconstruction guides. |
+| (Kees Tucker) | `FLUORESCENCE` in custom shaders and `light_violet_energy` on lights: violet light a surface takes in comes back out at its fluorescent colour. |
 
 Not carried: 0001 (the fog fix; the base has its own, NVIDIA e403f89a33), 0005 (a volk fix our first NGX design needed;
 the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests by ray cone; measured and not kept on
@@ -205,8 +206,8 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
   NVIDIA's library reads the wrong architecture. Reported to NVIDIA 2026-11-19 (before the cause was known).
 - Caustics are not traced: a project that wants them under water supplies them as a volume (`rt_caustics_volume`,
   matched to each light by `rt_caustics_light_<n>_position`, the sun included). Clear glass casts no shadow at all
-  (shadow rays are not bent). Fluorescence, the raster overlay and the CUDA export (Kees Tucker's fork has them) are
-  not in this branch yet.
+  (shadow rays are not bent). The raster overlay and the CUDA export (Kees Tucker's fork has them) are not in this
+  branch yet.
 - Under ray reconstruction, what is seen through glass is paler than it should be: the glass's own reflection is in
   the picture but not in the guides, which carry only the surface behind (`--case=panemove --still --rr`, the blue
   square behind a facing slab 0.33 red against 0.27 without the denoiser).
@@ -231,7 +232,7 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
   e501664eb0, 495215605e, ab953e0c59, ed4ecf36de, dc316092ae, 0b376b4c0e, 1080ba79f9 (MIT, as Godot); shadow rays
   through dielectrics after his 089bd74942. The path's own guides behind glass and haze roulette (8165ce8875), the
   caustics volume and reflection under water (b07c8cedee, 47a75ce26e, de3e37aea8), clear coat, subsurface scattering
-  and the underwater camera (51a8b06848), taken; the motion vectors through flat glass after his d661c31a3b,
+  and the underwater camera (51a8b06848), fluorescence and violet light (5c0a65b936, 92b9e12a6c), taken; the motion vectors through flat glass after his d661c31a3b,
   ca89a2cf9d, 1e78bc384b and f683221b3c.
 - NVIDIA's DLSS SDK is not part of this repository; it is fetched at build time from `github.com/NVIDIA/DLSS` under
   NVIDIA's RTX SDK licence.
