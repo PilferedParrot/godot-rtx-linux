@@ -33,6 +33,12 @@ extends Node3D
 #   --case=fluor      a dim world and a blue omni light with violet (light_violet_energy 2) over three grey spheres: left
 #                      FLUORESCENCE green, middle blue, right none. Traced, the left glows green, the middle blue (from the
 #                      violet alone), the right only blue-lit; raster has no FLUORESCENCE (all three blue-lit).
+#   --case=grazing    the camera low over a long plane in a custom shader whose texture() reads a grey speckled with
+#                      single bright texels (an aggregate), 60 repeats over 40 m: with --sr (DLSS super resolution from
+#                      half size) or --rr the far plane should be an even grey as far as its mips go, with no single-pixel
+#                      glints; prints the share of glint pixels (over 1.5 times the mean) and the mean in the lower half.
+#                      --ptbias=<f> sets rendering/pathtracing/texture_mipmap_bias (-2 is what the raster's DLSS bias
+#                      gave the tracer at half size before it kept its own samplers).
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -42,6 +48,7 @@ var shot := ""
 var which := "emissive"
 var probes: Array[Vector2] = []
 var moving_wall: Node3D = null   # glassmove: the checker wall slides sideways 1.5 m/s behind the glass ball
+var measure := false             # grazing: the glint share and mean of the lower half
 var moving_cam: Camera3D = null  # panemove: the camera slides sideways, looking at the same point
 
 func _ready():
@@ -60,6 +67,13 @@ func _ready():
 		# --mv: every pixel coloured by its motion vector (hue the way, brightness how far; black still, white NaN)
 		ProjectSettings.set_setting("rendering/pathtracing/debug_motion_vectors_per_pixel", true)
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
+	if args.has("--sr"):
+		# --sr: DLSS super resolution from half the output's size, no denoiser
+		get_viewport().set("scaling_3d_mode", 6)
+		get_viewport().set("scaling_3d_scale", 0.5)
+	for a in args:
+		if a.begins_with("--ptbias="):
+			ProjectSettings.set_setting("rendering/pathtracing/texture_mipmap_bias", float(a.substr(9)))
 	if args.has("--rr"):
 		# --rr: DLSS ray reconstruction from half the output's size (the 5070 Ti needs the other NVIDIA GPUs hidden:
 		# LINUX_PATHTRACING.md, "Two NVIDIA GPUs")
@@ -84,7 +98,7 @@ func _ready():
 	for m in [[1, 1.5, Vector3.ZERO], [2, 1.5, Vector3(0.2, 1.5, 3.0)], [3, 1.5, Vector3(2.0, 0.6, 0.3)]]:
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_index_of_refraction" % m[0], RenderingServer.GLOBAL_VAR_TYPE_FLOAT, m[1])
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_absorption_per_m" % m[0], RenderingServer.GLOBAL_VAR_TYPE_VEC3, m[2])
-	if which != "skynocube" and which != "bgcolor":
+	if which != "skynocube" and which != "bgcolor" and which != "grazing":
 		_floor()
 	match which:
 		"emissive":
@@ -247,6 +261,29 @@ func _ready():
 				var b := _box(Vector3(i * 1.6 - 1.6, 1.0, 1.0), m)
 				b.scale = Vector3(1.4, 1.4, 0.2)
 			probes = [Vector2(0.27, 0.5), Vector2(0.5, 0.5), Vector2(0.73, 0.5)]
+		"grazing":
+			var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
+			var rng := RandomNumberGenerator.new()
+			rng.seed = 7
+			for y in 256:
+				for x in 256:
+					var v := 0.95 if rng.randf() < 0.04 else rng.randf_range(0.15, 0.3)
+					img.set_pixel(x, y, Color(v, v * 0.95, v * 0.9))
+			img.generate_mipmaps()
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nuniform sampler2D speckle : source_color, filter_linear_mipmap_anisotropic;\nvoid fragment() { ALBEDO = texture(speckle, UV * 60.0).rgb; ROUGHNESS = 0.9; }\n"
+			var m := ShaderMaterial.new()
+			m.shader = sh
+			m.set_shader_parameter("speckle", ImageTexture.create_from_image(img))
+			var plane := PlaneMesh.new()
+			plane.size = Vector2(40, 40)
+			var ground := MeshInstance3D.new()
+			ground.mesh = plane
+			ground.material_override = m
+			add_child(ground)
+			cam.position = Vector3(0, 1.2, 18)
+			cam.look_at(Vector3(0, 0, 0))
+			measure = true
 		"fluor":
 			env.sky.sky_material.energy_multiplier = 0.02
 			sun.light_energy = 0.0
@@ -394,5 +431,21 @@ func _process(_d):
 			for pr in probes:
 				var c := img.get_pixel(int(pr.x * img.get_width()), int(pr.y * img.get_height()))
 				out += " (%.3f %.3f %.3f)" % [c.r, c.g, c.b]
+			if measure:
+				# the lower half's middle: mean, and the share of glints (a pixel over 1.5 times the mean)
+				var vals := PackedFloat32Array()
+				for y in range(img.get_height() / 2, img.get_height()):
+					for x in range(img.get_width() / 4, img.get_width() * 3 / 4):
+						var c := img.get_pixel(x, y)
+						vals.append((c.r + c.g + c.b) / 3.0)
+				var sum := 0.0
+				for v in vals:
+					sum += v
+				var mean := sum / vals.size()
+				var glint := 0
+				for v in vals:
+					if v > mean * 1.5:
+						glint += 1
+				out += " glints %.4f mean %.3f" % [float(glint) / vals.size(), mean]
 			print(out)
 		get_tree().quit()
