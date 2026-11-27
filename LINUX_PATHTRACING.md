@@ -7,11 +7,12 @@ make DLSS run on Linux and carry fixes and features for the path tracer.
 Status, November 2026 (work in progress; this page is rewritten as the branch grows):
 
 - Path tracing works on Linux (RTX 5070 Ti, driver 595.99.02).
-- DLSS on Linux: super resolution and DLAA work on the RTX 5070 Ti. Ray reconstruction works on the RTX 3060 Ti
-  (checked through this fork's start-up check; the path-traced picture on that card is not yet re-checked on this
-  base) and **gives a black picture on the RTX 5070 Ti**, inside NVIDIA's library ("Not solved"). The engine checks
-  ray reconstruction once and, where it fails, path-traces without a denoiser and upscales with super resolution: no
-  black frame. Frame generation, Reflex, PCL and NIS report unsupported.
+- DLSS on Linux: super resolution, DLAA and ray reconstruction work on the RTX 5070 Ti and the RTX 3060 Ti. In a
+  machine with two NVIDIA GPUs of different generations, NVIDIA's DLSS library takes the GPU architecture from the
+  first GPU the process can see, and ray reconstruction on the newer card is then black ("Two NVIDIA GPUs" below): run
+  the game with only its GPU visible. The engine checks ray reconstruction once and, where it fails, says why,
+  path-traces without a denoiser and upscales with super resolution: no black frame. Frame generation, Reflex, PCL and
+  NIS report unsupported.
 
 ## How DLSS reaches Linux
 
@@ -112,21 +113,36 @@ Run it (`--gpu-index` picks the GPU in `vulkaninfo --summary` order; `--verbose`
 
 ## Which GPUs ray reconstruction works on
 
-DLSS SDK 310.9.16, Linux, drivers 580.178.04 and 595.99.02, through both NGX's Vulkan and CUDA APIs:
+DLSS SDK 310.9.16, Linux, driver 595.99.02, through both NGX's Vulkan and CUDA APIs:
 
 | GPU | architecture | ray reconstruction | super resolution |
 |---|---|---|---|
 | RTX 3060 Ti | Ampere, sm_86 | works (presets D, E, F) | works |
-| RTX 5070 Ti | Blackwell, sm_120 | **black** (all presets; see "Not solved") | works, with preset K (below) |
+| RTX 5070 Ti | Blackwell, sm_120 | works (presets D, E, F) when it is the only NVIDIA GPU the process sees; black beside the 3060 Ti | works; presets L and M black beside the 3060 Ti |
 
-The engine does not rely on this table. With the first DLSS viewport (or when the path tracer first asks for ray
-reconstruction) it evaluates ray reconstruction once on 256x256 constant inputs and reads the result back (about 27 ms,
-once). If the result is not about the input colour, one warning names the GPU, ray reconstruction is off for the run,
-the path tracer runs without a denoiser and DLSS super resolution upscales. `GODOT_NGX_RR_SELF_TEST=0` skips the check;
-`=fail` forces the fallback, to try it on a card where ray reconstruction works.
+### Two NVIDIA GPUs
 
-Super resolution presets M and L (the SDK's defaults for Performance and Ultra Performance) give a black picture on the
-RTX 5070 Ti under Linux; a mode left at the default therefore asks for preset K. A preset named in
+NGX's DLSS libraries set their GPU architecture from the first NVIDIA GPU the process can see, not from the one they
+run on. On a machine with an RTX 3060 Ti (`/dev/nvidia0`) and an RTX 5070 Ti, run on the 5070 Ti, the ray
+reconstruction library logs `m_gpuArch = 0x170` (Ampere), runs Ampere's launch shapes against the sm_120 kernels, and
+writes black while every call succeeds; super resolution presets L and M do the same. Hide the other GPU from the
+game's process and it is right:
+
+    bwrap --dev-bind / / --bind /dev/null /dev/nvidia0 bin/godot.linuxbsd.editor.x86_64 ...
+
+(`bwrap`, bubblewrap, binds `/dev/null` over the other card's device node in an unprivileged user namespace, so NVML,
+CUDA and Vulkan in that process see one GPU; `nvidia-smi -L` under it lists one. `/proc/driver/nvidia/gpus/*/information`
+gives each card's device minor.) `CUDA_VISIBLE_DEVICES` is not enough: NVML still lists both.
+
+The engine does not rely on this. With the first DLSS viewport (or when the path tracer first asks for ray
+reconstruction) it evaluates ray reconstruction once on 256x256 constant inputs and reads the result back (about 30 ms,
+once). If the result is not about the input colour, one warning names the GPU and, where the process can see another
+NVIDIA GPU, that GPU's device node and the `bwrap` line above; ray reconstruction is off for the run, the path tracer
+runs without a denoiser and DLSS super resolution upscales. `GODOT_NGX_RR_SELF_TEST=0` skips the check; `=fail` forces
+the fallback, to try it on a card where ray reconstruction works.
+
+A mode of super resolution left at the SDK's default asks for preset K (the SDK's defaults for Performance and Ultra
+Performance are M and L), so super resolution is right even with the other GPU visible. A preset named in
 `rendering/streamline/dlss_preset` is used as it is.
 
 ## The commits
@@ -161,6 +177,11 @@ for `backport/nvidia-pt-dlss-4.6.3`).
 | 0013 | The ray reconstruction check and fallback; the path tracer drops a denoiser that cannot run. |
 | (cb8010d6, NVIDIA PRs 17, 18) | The vertical field of view and the camera's world-space basis passed to DLSS. |
 | (Kees Tucker) | DLSS runs under `--fixed-fps` and `--write-movie`. |
+| (Kees Tucker) | Hit shaders re-run `vertex()` from the rest position on captured geometry, so varyings taken from `VERTEX` match raster. |
+| (Puddlefunk) | The traced sky keeps its orientation with ambient and reflection sources disabled. |
+| ours | A plain-colour background (`BG_COLOR`, `BG_CLEAR_COLOR`) is what traced rays that leave the scene see, not black. |
+| (Puddlefunk) | `slSetConstants` once per frame token and viewport. |
+| ours | The ray reconstruction check names another visible NVIDIA GPU and how to hide it. |
 
 Not carried: 0001 (the fog fix; the base has its own, NVIDIA e403f89a33), 0005 (a volk fix our first NGX design needed;
 the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests by ray cone; measured and not kept on
@@ -168,14 +189,10 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 
 ## Not solved
 
-- **Ray reconstruction on RTX 50 under Linux.** With DLSS SDK 310.9.16 (drivers 580.178.04 and 595.99.02) the
-  output is black on an RTX 5070 Ti; every NGX call succeeds, super resolution works, the RTX 3060 Ti is right. It
-  reproduces in standalone programs through both NGX's Vulkan and its CUDA API. With the default model (preset F),
-  `rr2_enc1_kernel` is launched with 64 threads a block, but its sm_120 binary allows 32, so the driver refuses the
-  launch every frame (`CUDA_ERROR_INVALID_VALUE`), silently under Vulkan. With presets D and E, whose kernels have no
-  sm_120 binary and are compiled from compute_89 PTX at run time, the first network stage produces NaNs. Reported to
-  NVIDIA 2026-11-19.
-- Path-traced backgrounds of `Environment.BG_COLOR` come out black (a sky works); not yet looked at.
+- Ray reconstruction on an RTX 50 GPU beside an older NVIDIA GPU, without hiding the older one ("Two NVIDIA GPUs"):
+  NVIDIA's library reads the wrong architecture. Reported to NVIDIA 2026-11-19 (before the cause was known).
+- Glass, transmission and participating media, clear coat, subsurface, water and caustics are not in this branch yet
+  (other forks have them; see the hand-over list).
 
 ## Credits
 
@@ -185,5 +202,9 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 - DLSS output ordering in the render graph: Stephane Pareilleux, NVIDIA-RTX/godot pull request 14 (MIT).
 - DLSS vertical field of view and camera basis: the author of NVIDIA-RTX/godot pull requests 17 and 18 (GitHub
   `cb8010d6`, MIT).
+- Hit shaders re-running `vertex()` from the rest position: Kees Tucker, `github.com/KeesTucker/godot-nvidia-rtx`
+  commit 45ae65f84e (MIT, as Godot).
+- The traced sky's orientation with cubemap sources disabled, and `slSetConstants` once per frame token: Puddlefunk,
+  `github.com/Puddlefunk/godot` branch `pt-transmission`, commits 57efee8450 and 8daa44e5d6 (MIT, as Godot).
 - NVIDIA's DLSS SDK is not part of this repository; it is fetched at build time from `github.com/NVIDIA/DLSS` under
   NVIDIA's RTX SDK licence.

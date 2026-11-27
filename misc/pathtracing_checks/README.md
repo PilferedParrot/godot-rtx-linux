@@ -15,3 +15,6 @@ one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkanin
 - `dlss_scene`: spheres and boxes. `--rr` path-traces with DLSS Ray Reconstruction, `--sr` with DLSS super resolution
   and no denoiser, `--raster` rasterizes, `--half` renders at half size; `--shot=<png> --frames=<n>` saves frame n.
   With `--verbose` the log shows the ray reconstruction check's numbers.
+- `correctness`: small cases, each against the rasterizer with `--raster` (`--case=emissive`, `skynocube`, `bgcolor`,
+  `castshadow`, `triplanar`, `vertex`; `--shot=<png>` prints a few probe pixels). What each should show is at the top
+  of its `main.gd`.
