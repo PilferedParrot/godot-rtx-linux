@@ -50,6 +50,9 @@
 
 // The DLSS-D helpers lean on types the DLSS ones declare, so order matters.
 #include <nvsdk_ngx_helpers_vk.h>
+#include <cstdio>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 // Keep after nvsdk_ngx_helpers_vk.h.
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
 
@@ -316,8 +319,9 @@ int get_common_create_flags(const NGXViewport &p_viewport, const sl::Resource &p
 
 // Super resolution presets. SDK 310.9.16's defaults are K (transformer) for DLAA, Quality and Balanced, M for Performance
 // and L for Ultra Performance. On an RTX 5070 Ti under Linux (drivers 595.99.02, SDK 310.9.16), M and L report success and
-// write a flat black picture at every output size, so a mode left at the SDK's default asks for K here; a preset the game
-// names (rendering/streamline/dlss_preset) is passed as it is.
+// write a flat black picture at every output size when the process can also see an older NVIDIA GPU (an RTX 3060 Ti;
+// NGX then reads the wrong GPU architecture, see other_visible_nvidia_gpus()); K works either way. So a mode left at the
+// SDK's default asks for K here; a preset the game names (rendering/streamline/dlss_preset) is passed as it is.
 uint32_t super_resolution_preset_or_k(sl::DLSSPreset p_preset) {
 	return p_preset == sl::DLSSPreset::eDefault ? (uint32_t)NVSDK_NGX_DLSS_Hint_Render_Preset_K : (uint32_t)p_preset;
 }
@@ -949,6 +953,47 @@ void record_ray_reconstruction_check(void *p_command_buffer, const RayReconstruc
 	eval_params.pInWorldToViewMatrix = (float *)world_to_view;
 	eval_params.pInViewToClipMatrix = (float *)view_to_clip;
 	ngx.check_evaluate_result = NGX_VULKAN_EVALUATE_DLSSD_EXT(command_buffer, ngx.check_feature, ngx.check_parameters, &eval_params);
+}
+
+Vector<String> other_visible_nvidia_gpus(const String &p_device_name) {
+	Vector<String> nodes;
+	const String root = "/proc/driver/nvidia/gpus";
+	Ref<DirAccess> dir = DirAccess::open(root);
+	if (dir.is_null()) {
+		return nodes;
+	}
+	for (const String &gpu : dir->get_directories()) {
+		// /proc files report no length, so FileAccess reads them as empty: read line by line.
+		FILE *file = fopen(root.path_join(gpu).path_join("information").utf8().get_data(), "r");
+		if (file == nullptr) {
+			continue;
+		}
+		Vector<String> lines;
+		char buffer[256];
+		while (fgets(buffer, sizeof(buffer), file) != nullptr) {
+			lines.push_back(String::utf8(buffer));
+		}
+		fclose(file);
+		String model;
+		int minor = -1;
+		for (const String &line : lines) {
+			if (line.begins_with("Model:")) {
+				model = line.substr(6).strip_edges();
+			} else if (line.begins_with("Device Minor:")) {
+				minor = line.substr(13).strip_edges().to_int();
+			}
+		}
+		if (minor < 0 || model == p_device_name) {
+			continue;
+		}
+		// A node bound over by a sandbox (bwrap --bind /dev/null /dev/nvidia0) is not this GPU's character device.
+		const String node = "/dev/nvidia" + itos(minor);
+		struct stat st;
+		if (stat(node.utf8().get_data(), &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 195) {
+			nodes.push_back(node);
+		}
+	}
+	return nodes;
 }
 
 void finish_ray_reconstruction_check(bool p_passed, int &r_create_result, int &r_evaluate_result) {

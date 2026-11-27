@@ -82,6 +82,12 @@ void record_ray_reconstruction_check(void *p_command_buffer, const RayReconstruc
 // every NGX call succeeded, turns ray reconstruction off. Returns NGX's create and evaluate results.
 void finish_ray_reconstruction_check(bool p_passed, int &r_create_result, int &r_evaluate_result);
 
+// The NVIDIA GPUs this process can open other than the one named p_device_name, as their device nodes ("/dev/nvidia0"),
+// from /proc/driver/nvidia/gpus. NGX's DLSS libraries (SDK 310.9.16) take the GPU architecture from the first NVIDIA GPU
+// the process can see, not from the one they run on, so with a second GPU of another architecture visible ray
+// reconstruction (and super resolution presets L and M) run the wrong kernels and write black.
+Vector<String> other_visible_nvidia_gpus(const String &p_device_name);
+
 } // namespace StreamlineNGX
 
 #endif // STREAMLINE_NGX

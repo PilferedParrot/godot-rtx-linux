@@ -729,10 +729,24 @@ static void _check_ray_reconstruction() {
 			(uint32_t)create_result, (uint32_t)evaluate_result, r, g, b, non_finite, (OS::get_singleton()->get_ticks_usec() - start) / 1000.0,
 			mode == "fail" ? " (failure forced by GODOT_NGX_RR_SELF_TEST=fail)" : ""));
 	if (!passed) {
+		// The cause seen so far: NGX takes the GPU architecture from the first NVIDIA GPU the process can see, so an RTX 50
+		// GPU beside an older one runs the older one's kernels and writes black. Name the other GPUs and how to hide them.
+		const Vector<String> others = StreamlineNGX::other_visible_nvidia_gpus(rd->get_device_name());
+		String remedy;
+		if (!others.is_empty() && mode != "fail") {
+			String binds;
+			for (const String &node : others) {
+				binds += " --bind /dev/null " + node;
+			}
+			remedy = vformat(" This process can also see %s, another NVIDIA GPU: NVIDIA's library (DLSS SDK 310.9.16) then takes the GPU architecture "
+							 "from the first GPU, not from %s, and runs the wrong kernels. Run the game with only this GPU visible, for example "
+							 "`bwrap --dev-bind / /%s <game> ...`, and ray reconstruction works.",
+					String(", ").join(others), rd->get_device_name(), binds);
+		}
 		WARN_PRINT(vformat("DLSS Ray Reconstruction does not work on %s (its check returned %.3f %.3f %.3f, expected about 0.5 0.4 0.3%s). "
-						   "NVIDIA's library reports success but writes black on RTX 50 GPUs under Linux with DLSS SDK 310.9.16; see LINUX_PATHTRACING.md. "
+						   "NVIDIA's library reports success but writes black; see LINUX_PATHTRACING.md.%s "
 						   "The path tracer runs without a denoiser%s instead.",
-				rd->get_device_name(), r, g, b, mode == "fail" ? ", failure forced by GODOT_NGX_RR_SELF_TEST=fail" : "",
+				rd->get_device_name(), r, g, b, mode == "fail" ? ", failure forced by GODOT_NGX_RR_SELF_TEST=fail" : "", remedy,
 				StreamlineContext::get().streamline_capabilities.dlss_available ? ", upscaled by DLSS Super Resolution," : ""));
 	}
 }
