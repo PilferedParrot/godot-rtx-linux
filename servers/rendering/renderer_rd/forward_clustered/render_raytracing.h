@@ -189,7 +189,7 @@ struct alignas(16) RT_MaterialData {
 		uint32_t roughness : 8;
 		uint32_t metallic : 8;
 		uint32_t specular : 8; // Dielectric specular, default 0.5 -> F0 = 0.04.
-		uint32_t unused : 8;
+		uint32_t clearcoat : 8; // BaseMaterial3D clearcoat, 0 with the feature off (custom shaders write CLEARCOAT).
 	} surface_params;
 	// UV2 transform, fp16 (see rt_material_set_packed_uv()): identity unless triplanar or applied by the vertex stage.
 	struct {
@@ -230,7 +230,7 @@ struct alignas(16) RT_MaterialData {
 	uint32_t outside_medium;
 	// The clear coat's index of refraction (`uniform float rt_clearcoat_index_of_refraction`).
 	float clearcoat_index_of_refraction;
-	uint32_t medium_padding;
+	float clearcoat_roughness; // BaseMaterial3D clearcoat_roughness, as the shader's CLEARCOAT_ROUGHNESS.
 };
 static_assert(sizeof(RT_MaterialData) == 144, "RT_MaterialData must be 144 bytes for std430, with every bitfield struct in one uint");
 static_assert(BindlessBlock::MAX_BINDLESS_TEXTURES <= (1u << RT_MaterialData::TEXTURE_INDEX_BITS), "Bindless texture indices must fit RT_MaterialData textures");

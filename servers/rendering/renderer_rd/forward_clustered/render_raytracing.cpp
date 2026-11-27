@@ -3443,6 +3443,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// `uniform float rt_clearcoat_index_of_refraction` for anything else, like
 	// the mucus on a fish (about 1.35).
 	mat.clearcoat_index_of_refraction = get_float("rt_clearcoat_index_of_refraction", 1.5f);
+	// BaseMaterial3D's clear coat: its generated shader declares the uniforms only with the feature on (a custom
+	// shader writes CLEARCOAT in its hit shader instead, and these stay 0 for it).
+	const bool has_base_clearcoat = rt_param_shader != nullptr && rt_param_shader->uniforms.has(SNAME("clearcoat")) &&
+			rt_param_shader->uniforms.has(SNAME("clearcoat_roughness"));
+	mat.surface_params.clearcoat = has_base_clearcoat ? rt_unorm8(get_float("clearcoat", 1.0f)) : 0u;
+	mat.clearcoat_roughness = has_base_clearcoat ? get_float("clearcoat_roughness", 0.5f) : 0.0f;
 
 	// Addressing stored in fp16 slots, packed once below.
 	float uv1_blend_sharpness = 1.0f;

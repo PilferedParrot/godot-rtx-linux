@@ -141,7 +141,7 @@ struct MaterialData {
 	vec3 uv1_scale; // UV1 scale (default 1,1,1)
 	float normal_map_depth; // Normal map strength (default 1.0)
 	vec3 uv1_offset; // UV1 offset (default 0,0,0)
-	uint surface_params; // unorm8x4: roughness, metallic, specular, unused. See rt_material_surface_params().
+	uint surface_params; // unorm8x4: roughness, metallic, specular, clearcoat. See rt_material_surface_params().
 
 	uint uv2_scale_xy; // fp16x2. UV2 transform: identity unless triplanar or applied by the vertex stage.
 	uint flags; // See RT_MAT_FLAG_*.
@@ -164,7 +164,7 @@ struct MaterialData {
 	// The clear coat's index of refraction (`uniform float rt_clearcoat_index_of_refraction`),
 	// 1.5 unless the shader says otherwise.
 	float clearcoat_index_of_refraction;
-	uint medium_padding;
+	float clearcoat_roughness; // BaseMaterial3D clearcoat_roughness; its strength is surface_params' w.
 };
 
 // Bindless index of a MaterialData *_texture.
@@ -189,6 +189,13 @@ float rt_entry_alpha(MaterialData p_mat, float p_alpha, float p_scissor_threshol
 		p_alpha = (p_mat.flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u && p_alpha < p_scissor_threshold ? 0.0 : 1.0;
 	}
 	return p_alpha * rt_instance_alpha(p_mat);
+}
+
+// CLEARCOAT_ROUGHNESS (0 to 1) as the tracer's coat roughness. The rasterizer draws the coat with a GGX alpha of
+// mix(0.001, 0.1, CLEARCOAT_ROUGHNESS): even fully rough it is a fairly sharp varnish. The tracer squares its coat
+// roughness into alpha (clearcoatAlpha()), so it takes the square root of the same.
+float rt_clearcoat_roughness(float p_clearcoat_roughness) {
+	return sqrt(mix(0.001, 0.1, clamp(p_clearcoat_roughness, 0.0, 1.0)));
 }
 
 // BaseMaterial3D roughness, metallic, specular (x, y, z).

@@ -1149,7 +1149,7 @@ void main() {
 	m.emission_indirect = emission_indirect;
 	m.backlight = backlight;
 	m.clearcoat = clamp(clearcoat, 0.0, 1.0);
-	m.clearcoat_roughness = clearcoat_roughness;
+	m.clearcoat_roughness = rt_clearcoat_roughness(clearcoat_roughness);
 	m.subsurface = clamp(sss_strength, 0.0, 1.0);
 	// A shader that only writes SSS_STRENGTH gets a white medium, which spreads light and leaves its colour alone.
 	bool has_subsurface_colour = any(greaterThan(transmittance_color.rgb, vec3(0.0)));
@@ -1240,9 +1240,9 @@ void main() {
 	m.emission_indirect = mat.emission_indirect;
 	m.normal = final_normal;
 	m.backlight = vec3(0.0); // TODO: wire up BaseMaterial3D's "Back Lighting" for RT (raster-only today).
-	// TODO: BaseMaterial3D's clearcoat and subsurface scattering. Only custom shaders have them so far.
-	m.clearcoat = 0.0;
-	m.clearcoat_roughness = 0.0;
+	// BaseMaterial3D's clear coat (0 with the feature off). TODO: its subsurface scattering; custom shaders have it.
+	m.clearcoat = unpackUnorm4x8(mat.surface_params).w;
+	m.clearcoat_roughness = rt_clearcoat_roughness(mat.clearcoat_roughness);
 	m.subsurface = 0.0;
 	m.subsurface_colour = vec3(1.0);
 	m.subsurface_mean_free_path_m = RT_SUBSURFACE_DEFAULT_MEAN_FREE_PATH_M;

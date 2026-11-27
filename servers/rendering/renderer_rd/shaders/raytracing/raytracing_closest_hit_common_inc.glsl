@@ -1269,12 +1269,25 @@ bool dlss_rr_is_replaceable_mirror(HitData h, MaterialResult m) {
 #endif // DLSS_RR_ENABLED || RT_DEBUG_ENABLED
 
 #ifdef DLSS_RR_ENABLED
+// dlss_rr_clearcoat_share is how much of the light a clear coat reflects at this angle (a varnish, F0 0.04); the
+// layers under it get the rest. The guides carry it as the path does, or the denoiser takes a coated paint's own
+// colour for all of its light.
+float dlss_rr_clearcoat_share(MaterialResult m, float NdotV) {
+	float grazing = pow(1.0 - clamp(NdotV, 0.0, 1.0), 5.0);
+	return clamp(m.clearcoat, 0.0, 1.0) * (0.04 + 0.96 * grazing);
+}
+
 vec3 dlss_rr_compute_specular_albedo(MaterialResult m, float NdotV) {
-	return DLSSRR_computeSpecularAlbedo(m.albedo, m.metalness, material_specular_to_f0(m.specular), m.roughness, NdotV);
+	float coat = dlss_rr_clearcoat_share(m, NdotV);
+	return DLSSRR_computeSpecularAlbedo(m.albedo, m.metalness, material_specular_to_f0(m.specular), m.roughness, NdotV) * (1.0 - coat) + coat;
+}
+
+vec3 dlss_rr_compute_diffuse_albedo(MaterialResult m, float NdotV) {
+	return DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness) * (1.0 - dlss_rr_clearcoat_share(m, NdotV));
 }
 
 void dlss_rr_store_albedo_guides(MaterialResult m, float NdotV) {
-	dlss_rr_write_albedo_guides(DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), dlss_rr_compute_specular_albedo(m, NdotV));
+	dlss_rr_write_albedo_guides(dlss_rr_compute_diffuse_albedo(m, NdotV), dlss_rr_compute_specular_albedo(m, NdotV));
 }
 
 // Guide ray hit, returned to raygen in the payload. Every hit: hit_t, diffuse albedo (packed_rt[2])
@@ -1316,7 +1329,7 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 	// A surface the walk goes on through has no motion to give; a dielectric gives its index ratio instead.
 	payload.packed_rt[0] = continues ? floatBitsToUint(relative_ior) : packHalf2x16(motion.xy);
 	payload.packed_rt[1] = packHalf2x16(vec2(motion.z, m.roughness));
-	payload.packed_rt[2] = packUnorm4x8(vec4(DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), 0.0));
+	payload.packed_rt[2] = packUnorm4x8(vec4(dlss_rr_compute_diffuse_albedo(m, NdotV), 0.0));
 	payload.rng_state = packUnorm4x8(vec4(dlss_rr_compute_specular_albedo(m, NdotV), 0.0));
 }
 
@@ -1330,7 +1343,7 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 	float behind = 1.0 - p_cover;
 
 	vec3 diffuse = imageLoad(dlss_rr_diffuse_albedo, pixel).rgb * behind +
-			DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness) * source_weight;
+			dlss_rr_compute_diffuse_albedo(m, NdotV) * source_weight;
 	vec3 layer_specular = source_weight * dlss_rr_compute_specular_albedo(m, NdotV);
 	vec3 specular = imageLoad(dlss_rr_specular_albedo, pixel).rgb * behind + layer_specular;
 	dlss_rr_write_albedo_guides(diffuse, specular);
@@ -1562,7 +1575,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		vec3 mirror_pos = gl_WorldRayOriginEXT;
 		dlss_rr_write_replaced_guides(mirror_pos + mirror_xform * (h.hit_pos - mirror_pos),
 				mirror_xform * (rt_hit_prev_world_pos(h.hit_pos) - h.hit_pos), vec3(1.0),
-				DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), dlss_rr_compute_specular_albedo(m, NdotV));
+				dlss_rr_compute_diffuse_albedo(m, NdotV), dlss_rr_compute_specular_albedo(m, NdotV));
 		ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
 	}
 #endif
