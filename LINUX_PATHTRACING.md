@@ -17,6 +17,9 @@ commits.
         libwayland-dev bubblewrap
 
 - An NVIDIA driver with Vulkan ray tracing: an RTX 20 series card or newer. RTX 50 cards need the open kernel modules.
+- 595.99.02 is the driver all of this was tested on. 615.71.09 (open modules) did not start on a 7.3 kernel here: the
+  module crashed while loading, in the kernel's device-memory cgroup registration, so the machine never reached a
+  desktop. Keep the older driver's packages at hand when trying a newer one.
 - `bubblewrap` is only needed on a machine with two NVIDIA GPUs (section 5).
 
 ## 2. NVIDIA's DLSS SDK
