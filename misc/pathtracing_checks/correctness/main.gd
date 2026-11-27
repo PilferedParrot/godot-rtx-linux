@@ -12,6 +12,8 @@ extends Node3D
 #                      by the material's) and their tinted shadows under the sun; raster draws black bodies.
 #   --case=haze       a box of scattering medium (rt_medium 4) around an omni light in a dim world: a glow of
 #                      single-scattered light; raster draws a dark box.
+#   --case=glassmove  glass with the checker wall sliding to and fro behind the ball: with --rr, the wall seen
+#                      through the ball should not ghost or smear.
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -20,6 +22,7 @@ var want := 60
 var shot := ""
 var which := "emissive"
 var probes: Array[Vector2] = []
+var moving_wall: Node3D = null   # glassmove: the checker wall slides sideways 1.5 m/s behind the glass ball
 
 func _ready():
 	var args := OS.get_cmdline_user_args()
@@ -32,7 +35,12 @@ func _ready():
 	env.sky = Sky.new()
 	env.sky.sky_material = ProceduralSkyMaterial.new()
 	env.set("pathtracing_enabled", not args.has("--raster"))
-	env.set("pathtracing_denoiser", 0)
+	env.set("pathtracing_denoiser", 1 if args.has("--rr") else 0)
+	if args.has("--rr"):
+		# --rr: DLSS ray reconstruction from half the output's size (the 5070 Ti needs the other NVIDIA GPUs hidden:
+		# LINUX_PATHTRACING.md, "Two NVIDIA GPUs")
+		get_viewport().set("scaling_3d_mode", 6)
+		get_viewport().set("scaling_3d_scale", 0.5)
 	env.set("pathtracing_samples_per_pixel", 4)
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -98,7 +106,7 @@ func _ready():
 			s.position = Vector3(1.2, 0.5, 0)
 			s.material_override = m
 			add_child(s)
-		"glass":
+		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
 				for x in 64:
@@ -112,6 +120,8 @@ func _ready():
 			wall.position = Vector3(0, 1.25, -1.5)
 			wall.material_override = wall_m
 			add_child(wall)
+			if which == "glassmove":
+				moving_wall = wall
 			var sh := Shader.new()
 			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform int rt_medium = 0;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
 			var gm := ShaderMaterial.new()
@@ -207,6 +217,8 @@ func _box(p: Vector3, m: Material) -> MeshInstance3D:
 
 func _process(_d):
 	frames += 1
+	if moving_wall != null:
+		moving_wall.position.x = sin(frames * 0.05) * 1.2
 	if frames == want:
 		if shot != "":
 			var img := get_viewport().get_texture().get_image()
