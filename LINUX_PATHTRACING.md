@@ -182,6 +182,12 @@ for `backport/nvidia-pt-dlss-4.6.3`).
 | ours | A plain-colour background (`BG_COLOR`, `BG_CLEAR_COLOR`) is what traced rays that leave the scene see, not black. |
 | (Puddlefunk) | `slSetConstants` once per frame token and viewport. |
 | ours | The ray reconstruction check names another visible NVIDIA GPU and how to hide it. |
+| (Kees Tucker) | Dielectric refraction (`uniform int rt_medium`, then `rt_outside_medium`), medium tracking and Beer-Lambert absorption, two-sided dielectrics. |
+| ours, after Kees Tucker | Shadow rays pass through dielectrics unbent, absorbed by optical depth summed in fp32 (a product of exp() factors overflowed to NaN under a sun); dielectrics stay out of the opaque geometry so their any-hit runs; the tracer's `rt_*` uniforms fall back to the shader's default value. |
+| (Kees Tucker) | Media shared by id from global shader parameters `rt_medium_<n>_index_of_refraction`, `_absorption_per_m`, `_scattering_per_m`, `_scattering_anisotropy` (n 1 to 7). |
+| (Kees Tucker) | Single-scattering haze in media from omni and spot lights (not directional). |
+| (Kees Tucker) | Ray reconstruction's guides see through glass and water (a guide ray walks to the first surface behind). |
+| (Kees Tucker) | `rendering/pathtracing/debug_motion_vectors_per_pixel`: the motion-vector debug view colours every pixel. |
 
 Not carried: 0001 (the fog fix; the base has its own, NVIDIA e403f89a33), 0005 (a volk fix our first NGX design needed;
 the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests by ray cone; measured and not kept on
@@ -191,8 +197,12 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 
 - Ray reconstruction on an RTX 50 GPU beside an older NVIDIA GPU, without hiding the older one ("Two NVIDIA GPUs"):
   NVIDIA's library reads the wrong architecture. Reported to NVIDIA 2026-11-19 (before the cause was known).
-- Glass, transmission and participating media, clear coat, subsurface, water and caustics are not in this branch yet
-  (other forks have them; see the hand-over list).
+- Water with caustics and the camera under water, clear coat and subsurface, fluorescence, and the later fixes to
+  the guides and motion vectors through glass are not in this branch yet (Kees Tucker's fork has them; see the
+  hand-over list). Clear glass casts no shadow at all (shadow rays are not bent, so no caustic).
+- A custom hit shader runs `vertex()` again for its varyings; where that run and the vertex capture differ (a shader
+  that branches on the camera), the hit is shaded by the other branch. The Hill Country grass met it (black blades);
+  the game now gives its collapsed branch a colour.
 
 ## Credits
 
@@ -206,5 +216,9 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
   commit 45ae65f84e (MIT, as Godot).
 - The traced sky's orientation with cubemap sources disabled, and `slSetConstants` once per frame token: Puddlefunk,
   `github.com/Puddlefunk/godot` branch `pt-transmission`, commits 57efee8450 and 8daa44e5d6 (MIT, as Godot).
+- Dielectric refraction, media and absorption, shared media, single-scattering haze, ray reconstruction's guides
+  through glass and the per-pixel motion-vector view: Kees Tucker, `github.com/KeesTucker/godot-nvidia-rtx` commits
+  e501664eb0, 495215605e, ab953e0c59, ed4ecf36de, dc316092ae, 0b376b4c0e, 1080ba79f9 (MIT, as Godot); shadow rays
+  through dielectrics after his 089bd74942.
 - NVIDIA's DLSS SDK is not part of this repository; it is fetched at build time from `github.com/NVIDIA/DLSS` under
   NVIDIA's RTX SDK licence.
