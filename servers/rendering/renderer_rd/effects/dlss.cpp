@@ -36,6 +36,10 @@
 
 #ifdef ENABLE_DLSS
 #include "drivers/streamline/streamline_context.h"
+#ifdef STREAMLINE_NGX
+#include "core/os/os.h"
+#include "drivers/streamline/streamline_ngx.h"
+#endif
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #endif
@@ -182,6 +186,12 @@ DLSSContext *DLSSEffect::create_context(Size2i p_internal_size, Size2i p_target_
 	context->currentDlssOptions.outputHeight = p_target_size.height;
 
 	context->is_d3d12 = (RD::get_singleton()->get_device_api_name().to_lower() == "d3d12");
+
+#ifdef STREAMLINE_NGX
+	// Check ray reconstruction with the first DLSS viewport, not only when a path tracer first asks for it, so its
+	// result is in the log of any DLSS run.
+	ray_reconstruction_usable();
+#endif
 
 	return context;
 }
@@ -604,6 +614,128 @@ void RendererRD::DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDri
 	self->last_effect->_upscale_internal(p_command_buffer, self->last_parameters);
 }
 
+#ifdef STREAMLINE_NGX
+// Ray reconstruction's check (StreamlineNGX::record_ray_reconstruction_check()): a flat, rough, diffuse surface lit to
+// colour 0.5, 0.4, 0.3, 256x256, evaluated once. A working ray reconstruction returns about the input; the faults seen so
+// far (RTX 50 GPUs, DLSS SDK 310.9.16, Linux) return black or NaN while every NGX call reports success.
+// GODOT_NGX_RR_SELF_TEST=0 skips the check (trusts NGX), =fail fails it, to try the fallback where ray reconstruction works.
+struct RayReconstructionCheck {
+	static const int SIZE = 256;
+	RID textures[7]; // color, output, depth, motion vectors, diffuse albedo, specular albedo, normal + roughness.
+};
+
+static sl::Resource _ray_reconstruction_check_resource(RID p_texture, uint64_t p_layout) {
+	RenderingDevice *rd = RD::get_singleton();
+	const RD::TextureFormat format = rd->texture_get_format(p_texture);
+	sl::Resource resource(sl::ResourceType::eTex2d, (void *)rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture),
+			(void *)rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DEVICE_MEMORY, p_texture),
+			(void *)rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_texture), p_layout);
+	resource.width = format.width;
+	resource.height = format.height;
+	resource.nativeFormat = rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture);
+	resource.arrayLayers = 1;
+	resource.mipLevels = 1;
+	return resource;
+}
+
+static void _ray_reconstruction_check_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	const RayReconstructionCheck *check = (const RayReconstructionCheck *)p_userdata;
+	static constexpr uint64_t VK_IMAGE_LAYOUT_GENERAL_VALUE = 1;
+	StreamlineNGX::RayReconstructionCheckInputs inputs;
+	inputs.color = _ray_reconstruction_check_resource(check->textures[0], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	inputs.output = _ray_reconstruction_check_resource(check->textures[1], VK_IMAGE_LAYOUT_GENERAL_VALUE);
+	inputs.depth = _ray_reconstruction_check_resource(check->textures[2], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	inputs.motion_vectors = _ray_reconstruction_check_resource(check->textures[3], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	inputs.diffuse_albedo = _ray_reconstruction_check_resource(check->textures[4], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	inputs.specular_albedo = _ray_reconstruction_check_resource(check->textures[5], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	inputs.normal_roughness = _ray_reconstruction_check_resource(check->textures[6], DLSS_VK_IMAGE_LAYOUT_SHADER_READ_ONLY);
+	StreamlineNGX::record_ray_reconstruction_check(p_driver->command_buffer_get_native_handle(p_command_buffer), inputs);
+}
+
+static void _check_ray_reconstruction() {
+	const String mode = OS::get_singleton()->get_environment("GODOT_NGX_RR_SELF_TEST");
+	int create_result = 0;
+	int evaluate_result = 0;
+	if (mode == "0") {
+		StreamlineNGX::finish_ray_reconstruction_check(true, create_result, evaluate_result);
+		print_verbose("DLSS (NGX): ray reconstruction check skipped (GODOT_NGX_RR_SELF_TEST=0).");
+		return;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	RayReconstructionCheck check;
+	const RD::DataFormat formats[7] = { RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::DATA_FORMAT_R32_SFLOAT,
+		RD::DATA_FORMAT_R16G16_SFLOAT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT };
+	const Color values[7] = { Color(0.5, 0.4, 0.3, 1.0), Color(0, 0, 0, 0), Color(0.5, 0, 0, 0), Color(0, 0, 0, 0),
+		Color(0.6, 0.5, 0.4, 1.0), Color(0.04, 0.04, 0.04, 1.0), Color(0, 0, 1, 0.8) };
+	for (int i = 0; i < 7; i++) {
+		RD::TextureFormat tf;
+		tf.format = formats[i];
+		tf.width = RayReconstructionCheck::SIZE;
+		tf.height = RayReconstructionCheck::SIZE;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		check.textures[i] = rd->texture_create(tf, RD::TextureView());
+		rd->texture_clear(check.textures[i], values[i], 0, 1, 0, 1);
+	}
+	RD::CallbackResource resources[7];
+	for (int i = 0; i < 7; i++) {
+		resources[i].rid = check.textures[i];
+		resources[i].usage = i == 1 ? RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE : RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE;
+	}
+	rd->driver_callback_add((RDD::DriverCallback)_ray_reconstruction_check_callback, &check, VectorView<RD::CallbackResource>(resources, 7));
+	const Vector<uint8_t> data = rd->texture_get_data(check.textures[1], 0); // Submits and waits.
+
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	int non_finite = 0;
+	const int pixels = RayReconstructionCheck::SIZE * RayReconstructionCheck::SIZE;
+	if (data.size() == pixels * 8) {
+		const uint16_t *halves = (const uint16_t *)data.ptr();
+		for (int i = 0; i < pixels; i++) {
+			for (int c = 0; c < 3; c++) {
+				const float v = Math::half_to_float(halves[i * 4 + c]);
+				if (Math::is_finite(v)) {
+					sum[c] += v;
+				} else {
+					non_finite++;
+				}
+			}
+		}
+	}
+	for (int i = 0; i < 7; i++) {
+		rd->free_rid(check.textures[i]);
+	}
+	const double r = sum[0] / pixels;
+	const double g = sum[1] / pixels;
+	const double b = sum[2] / pixels;
+	// About (0.5, 0.4, 0.3) expected: anything within a factor of two, with no NaN, passes.
+	bool passed = non_finite == 0 && r > 0.25 && r < 1.0 && g > 0.2 && g < 0.8 && b > 0.15 && b < 0.6;
+	if (mode == "fail") {
+		passed = false;
+	}
+	StreamlineNGX::finish_ray_reconstruction_check(passed, create_result, evaluate_result);
+	passed = StreamlineContext::get().streamline_capabilities.dlss_rr_available;
+	print_verbose(vformat("DLSS (NGX): ray reconstruction check: create 0x%x, evaluate 0x%x, output mean %.4f %.4f %.4f (expected about 0.5 0.4 0.3), %d non-finite, %.1f ms%s.",
+			(uint32_t)create_result, (uint32_t)evaluate_result, r, g, b, non_finite, (OS::get_singleton()->get_ticks_usec() - start) / 1000.0,
+			mode == "fail" ? " (failure forced by GODOT_NGX_RR_SELF_TEST=fail)" : ""));
+	if (!passed) {
+		WARN_PRINT(vformat("DLSS Ray Reconstruction does not work on %s (its check returned %.3f %.3f %.3f, expected about 0.5 0.4 0.3%s). "
+						   "NVIDIA's library reports success but writes black on RTX 50 GPUs under Linux with DLSS SDK 310.9.16; see LINUX_PATHTRACING.md. "
+						   "The path tracer runs without a denoiser%s instead.",
+				rd->get_device_name(), r, g, b, mode == "fail" ? ", failure forced by GODOT_NGX_RR_SELF_TEST=fail" : "",
+				StreamlineContext::get().streamline_capabilities.dlss_available ? ", upscaled by DLSS Super Resolution," : ""));
+	}
+}
+#endif // STREAMLINE_NGX
+
+bool DLSSEffect::ray_reconstruction_usable() {
+#ifdef STREAMLINE_NGX
+	if (StreamlineNGX::is_ray_reconstruction_check_due()) {
+		_check_ray_reconstruction();
+	}
+#endif
+	return StreamlineContext::get().slDLSSDSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_rr_available;
+}
+
 bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	DLSSContextInner *context = (DLSSContextInner *)p_context;
 	if (context->currentDlssOptions.mode == sl::DLSSMode::eOff) {
@@ -622,6 +754,9 @@ DLSSContext *DLSSEffect::create_context(Size2i p_internal_size, Size2i p_target_
 }
 void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {}
 bool DLSSEffect::is_ready(DLSSContext *p_context) {
+	return false;
+}
+bool DLSSEffect::ray_reconstruction_usable() {
 	return false;
 }
 void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {}

@@ -36,6 +36,7 @@
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
+#include "servers/rendering/renderer_rd/effects/dlss.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -752,7 +753,14 @@ RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_env
 	if (is_debug_vis_mode(env_storage->environment_get_pathtracing_debug_mode(p_environment))) {
 		return RSE::PT_DENOISER_NONE;
 	}
-	return env_storage->environment_get_pathtracing_denoiser(p_environment);
+	const RSE::PathtracingDenoiser denoiser = env_storage->environment_get_pathtracing_denoiser(p_environment);
+	if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION && !RendererRD::DLSSEffect::ray_reconstruction_usable()) {
+		// No ray reconstruction in this build or on this GPU (or it failed its check): the tracer lays out no guides for it
+		// and its image goes on undenoised, upscaled by whatever the viewport's scaling mode does.
+		WARN_PRINT_ONCE("DLSS Ray Reconstruction is not available here; the path tracer runs without a denoiser.");
+		return RSE::PT_DENOISER_NONE;
+	}
+	return denoiser;
 }
 
 uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled) {

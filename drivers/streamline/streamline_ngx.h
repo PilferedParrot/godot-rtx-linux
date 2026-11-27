@@ -40,6 +40,8 @@
 #include "core/string/ustring.h"
 #include "core/templates/local_vector.h"
 
+#include "drivers/streamline/streamline_headers.h"
+
 class StreamlineContext;
 
 namespace StreamlineNGX {
@@ -58,6 +60,27 @@ void *get_remembered_vulkan_physical_device();
 // Initializes NGX once the device exists. NGX can't report what it supports
 // before this, so capabilities have to be enumerated again afterwards.
 bool initialize_for_vulkan_device(void *p_vk_device);
+
+// Ray reconstruction's start-up check (driven from servers/rendering/renderer_rd/effects/dlss.cpp): NGX can report
+// ray reconstruction available, create it, evaluate it with success and still write black or NaN (RTX 50 GPUs with
+// DLSS SDK 310.9.16 under Linux; see LINUX_PATHTRACING.md). The check evaluates it once on constant inputs and the
+// caller reads the output back; a failed check takes ray reconstruction away for the rest of the run.
+struct RayReconstructionCheckInputs {
+	sl::Resource color; // RGBA16F, the lit colour.
+	sl::Resource output; // RGBA16F, as large as color, written by NGX (VK_IMAGE_LAYOUT_GENERAL).
+	sl::Resource depth; // R32F hardware depth.
+	sl::Resource motion_vectors; // RG16F, zero.
+	sl::Resource diffuse_albedo; // RGBA16F.
+	sl::Resource specular_albedo; // RGBA16F.
+	sl::Resource normal_roughness; // RGBA16F: normal in xyz, roughness in w.
+};
+// True while NGX offers ray reconstruction and the check has not run.
+bool is_ray_reconstruction_check_due();
+// Records the check into p_command_buffer (a VkCommandBuffer): creates a DLAA ray reconstruction and evaluates it once.
+void record_ray_reconstruction_check(void *p_command_buffer, const RayReconstructionCheckInputs &p_inputs);
+// After the GPU has run it and the caller judged the output: releases the check's feature and, unless p_passed and
+// every NGX call succeeded, turns ray reconstruction off. Returns NGX's create and evaluate results.
+void finish_ray_reconstruction_check(bool p_passed, int &r_create_result, int &r_evaluate_result);
 
 } // namespace StreamlineNGX
 

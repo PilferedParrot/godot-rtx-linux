@@ -117,6 +117,12 @@ struct NGXState {
 	bool is_initialized = false;
 	bool is_super_resolution_available = false;
 	bool is_ray_reconstruction_available = false;
+	// The ray reconstruction check (record_ray_reconstruction_check()): 0 not run, 1 passed, -1 failed.
+	int ray_reconstruction_check = 0;
+	NVSDK_NGX_Handle *check_feature = nullptr;
+	NVSDK_NGX_Parameter *check_parameters = nullptr;
+	NVSDK_NGX_Result check_create_result = NVSDK_NGX_Result_Fail;
+	NVSDK_NGX_Result check_evaluate_result = NVSDK_NGX_Result_Fail;
 	bool is_logging_enabled = false;
 	HashMap<uint32_t, NGXViewport> viewports;
 	NGXFrameToken frame_token;
@@ -882,6 +888,90 @@ bool initialize_for_vulkan_device(void *p_vk_device) {
 		}
 	}
 	return true;
+}
+
+bool is_ray_reconstruction_check_due() {
+	MutexLock lock(ngx_mutex);
+	return ngx.is_initialized && ngx.is_ray_reconstruction_available && ngx.ray_reconstruction_check == 0;
+}
+
+void record_ray_reconstruction_check(void *p_command_buffer, const RayReconstructionCheckInputs &p_inputs) {
+	MutexLock lock(ngx_mutex);
+	VkCommandBuffer command_buffer = (VkCommandBuffer)p_command_buffer;
+	if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&ngx.check_parameters))) {
+		ngx.check_parameters = nullptr;
+		return;
+	}
+	NVSDK_NGX_DLSSD_Create_Params create_params = {};
+	create_params.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+	create_params.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+	create_params.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+	create_params.InWidth = p_inputs.color.width;
+	create_params.InHeight = p_inputs.color.height;
+	create_params.InTargetWidth = p_inputs.output.width;
+	create_params.InTargetHeight = p_inputs.output.height;
+	create_params.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
+	create_params.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
+	ngx.check_create_result = NGX_VULKAN_CREATE_DLSSD_EXT1(ngx.device, command_buffer, 1, 1, &ngx.check_feature, ngx.check_parameters, &create_params);
+	if (NVSDK_NGX_FAILED(ngx.check_create_result) || ngx.check_feature == nullptr) {
+		ngx.check_feature = nullptr;
+		return;
+	}
+
+	NVSDK_NGX_Resource_VK color = to_ngx_resource(p_inputs.color, false);
+	NVSDK_NGX_Resource_VK output = to_ngx_resource(p_inputs.output, true);
+	NVSDK_NGX_Resource_VK depth = to_ngx_resource(p_inputs.depth, false);
+	NVSDK_NGX_Resource_VK motion_vectors = to_ngx_resource(p_inputs.motion_vectors, false);
+	NVSDK_NGX_Resource_VK diffuse_albedo = to_ngx_resource(p_inputs.diffuse_albedo, false);
+	NVSDK_NGX_Resource_VK specular_albedo = to_ngx_resource(p_inputs.specular_albedo, false);
+	NVSDK_NGX_Resource_VK normal_roughness = to_ngx_resource(p_inputs.normal_roughness, false);
+	// A camera at the origin looking down -Z, 60 degrees vertical, as row-major matrices.
+	const float world_to_view[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	const float f = 1.0f / Math::tan(Math::deg_to_rad(30.0f));
+	const float z_near = 0.1f;
+	const float z_far = 1000.0f;
+	const float view_to_clip[16] = { f, 0, 0, 0, 0, f, 0, 0, 0, 0, z_far / (z_near - z_far), z_far * z_near / (z_near - z_far), 0, 0, -1, 0 };
+
+	NVSDK_NGX_VK_DLSSD_Eval_Params eval_params = {};
+	eval_params.pInColor = &color;
+	eval_params.pInOutput = &output;
+	eval_params.pInDepth = &depth;
+	eval_params.pInMotionVectors = &motion_vectors;
+	eval_params.pInDiffuseAlbedo = &diffuse_albedo;
+	eval_params.pInSpecularAlbedo = &specular_albedo;
+	eval_params.pInNormals = &normal_roughness;
+	eval_params.InRenderSubrectDimensions = { p_inputs.color.width, p_inputs.color.height };
+	eval_params.InReset = 1;
+	eval_params.InMVScaleX = 1.0f;
+	eval_params.InMVScaleY = 1.0f;
+	eval_params.InPreExposure = 1.0f;
+	eval_params.InExposureScale = 1.0f;
+	eval_params.pInWorldToViewMatrix = (float *)world_to_view;
+	eval_params.pInViewToClipMatrix = (float *)view_to_clip;
+	ngx.check_evaluate_result = NGX_VULKAN_EVALUATE_DLSSD_EXT(command_buffer, ngx.check_feature, ngx.check_parameters, &eval_params);
+}
+
+void finish_ray_reconstruction_check(bool p_passed, int &r_create_result, int &r_evaluate_result) {
+	MutexLock lock(ngx_mutex);
+	r_create_result = (int)ngx.check_create_result;
+	r_evaluate_result = (int)ngx.check_evaluate_result;
+	if (ngx.check_feature != nullptr) {
+		vkDeviceWaitIdle(ngx.device);
+		NVSDK_NGX_VULKAN_ReleaseFeature(ngx.check_feature);
+		ngx.check_feature = nullptr;
+	}
+	if (ngx.check_parameters != nullptr) {
+		NVSDK_NGX_VULKAN_DestroyParameters(ngx.check_parameters);
+		ngx.check_parameters = nullptr;
+	}
+	const bool passed = p_passed && NVSDK_NGX_SUCCEED(ngx.check_create_result) && NVSDK_NGX_SUCCEED(ngx.check_evaluate_result);
+	ngx.ray_reconstruction_check = passed ? 1 : -1;
+	if (!passed) {
+		// From here on Godot sees no ray reconstruction: the path tracer runs without a denoiser and DLSS super
+		// resolution, which this check does not touch, does the upscaling.
+		ngx.is_ray_reconstruction_available = false;
+		StreamlineContext::get().streamline_capabilities.dlss_rr_available = false;
+	}
 }
 
 } // namespace StreamlineNGX

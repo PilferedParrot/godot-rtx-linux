@@ -89,6 +89,10 @@ public:
 	void upscale(const DLSSContext::Parameters &p_params);
 	bool is_ready(DLSSContext *context);
 
+	// True when DLSS Ray Reconstruction can denoise here. The first call on a Linux (NGX) build checks it once on
+	// constant inputs and reads the result back (a few tens of ms); the path tracer asks before it lays out its guides.
+	static bool ray_reconstruction_usable();
+
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);
 	static void _upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata);
