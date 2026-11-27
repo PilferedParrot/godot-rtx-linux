@@ -49,7 +49,7 @@ which git ignores), or clone the SDK yourself and point the build at it:
 
 Get this branch:
 
-    git clone --branch linux-pt-dlss --single-branch <this repository's URL> godot-pt
+    git clone --branch linux-pt-dlss --single-branch https://github.com/PilferedParrot/godot-rtx-linux.git godot-pt
     cd godot-pt
 
 Then, in that folder, one line:
