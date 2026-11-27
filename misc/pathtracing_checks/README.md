@@ -1,0 +1,17 @@
+# Path tracing checks
+
+Small Godot projects that exercise this fork's path tracer and DLSS on a real GPU. Each runs in a few seconds and prints
+one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkaninfo --summary` order):
+
+    bin/godot.linuxbsd.editor.x86_64 --path misc/pathtracing_checks/uniform_array -- /tmp/ua.png
+    bin/godot.linuxbsd.editor.x86_64 --path misc/pathtracing_checks/shader_features -- --pt /tmp/shaders.png
+    bin/godot.linuxbsd.editor.x86_64 --path misc/pathtracing_checks/dlss_scene --verbose -- --rr --shot=/tmp/rr.png --frames=120
+
+- `uniform_array`: prints `UNIFORM ARRAY CHECK PASS` when a custom hit shader reads element 3 of array uniforms (0014);
+  exits 1 on FAIL.
+- `shader_features`: one custom material per feature of the hit-shader compile (fwidth on a long checker floor, a
+  `source_color` default, `dFdx`/`dFdy`/`IN_SHADOW_PASS`, `rt_closed_shadow`, `rt_shadow_hull`, `BACKLIGHT`). Every box
+  must be there and coloured; the far floor must fade to grey, not alias. `--raster` draws the same with the rasterizer.
+- `dlss_scene`: spheres and boxes. `--rr` path-traces with DLSS Ray Reconstruction, `--sr` with DLSS super resolution
+  and no denoiser, `--raster` rasterizes, `--half` renders at half size; `--shot=<png> --frames=<n>` saves frame n.
+  With `--verbose` the log shows the ray reconstruction check's numbers.
