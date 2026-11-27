@@ -195,6 +195,8 @@ for `backport/nvidia-pt-dlss-4.6.3`).
 | (Kees Tucker) | `CLEARCOAT`, `SSS_STRENGTH` (a random walk under the surface) in custom shaders; `rt_camera_medium` puts the camera in a medium. |
 | ours, after Kees Tucker | StandardMaterial3D's clear coat traced; the coat's roughness read as the rasterizer reads it; the coat in the ray reconstruction guides. |
 | (Kees Tucker) | `FLUORESCENCE` in custom shaders and `light_violet_energy` on lights: violet light a surface takes in comes back out at its fluorescent colour. |
+| ours | Traced textures are sampled at the render pixel's ray cone: the raster samplers' render-scale and DLSS/TAA mipmap bias (-2 at half size under DLSS) is left out, which turned a detailed road at a grazing angle into single-pixel glints; `rendering/pathtracing/texture_mipmap_bias` adds a bias of the project's own. |
+| ours | `rendering/pathtracing/secondary_roughness_min` (off by default): path regularization past a rough bounce, so a smooth surface's highlight seen through it reaches DLSS super resolution as many small samples rather than rare great ones it discards. |
 
 Not carried: 0001 (the fog fix; the base has its own, NVIDIA e403f89a33), 0005 (a volk fix our first NGX design needed;
 the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests by ray cone; measured and not kept on
@@ -211,6 +213,9 @@ the shim does not), the shelved light cache 0020 to 0029, and 0040 (alpha tests 
 - Under ray reconstruction, what is seen through glass is paler than it should be: the glass's own reflection is in
   the picture but not in the guides, which carry only the surface behind (`--case=panemove --still --rr`, the blue
   square behind a facing slab 0.33 red against 0.27 without the denoiser).
+- DLSS super resolution darkens light that reaches the camera as rare samples of great weight (a chrome bumper's sun
+  glare on the paint above it: `--case=tailgate --bumper --sr`, 0.047 against the converged 0.070; ray reconstruction
+  0.070). `secondary_roughness_min` 0.4 recovers half of it in the case and little in the Hill Country game.
 - A custom hit shader runs `vertex()` again for its varyings; where that run and the vertex capture differ (a shader
   that branches on the camera), the hit is shaded by the other branch. The Hill Country grass met it (black blades);
   the game now gives its collapsed branch a colour.
