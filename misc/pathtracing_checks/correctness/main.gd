@@ -7,8 +7,10 @@ extends Node3D
 #                      it, no middle box and its shadow, the right box and its shadow.
 #   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
 #   --case=glass      a glass ball (custom shader, uniform rt_index_of_refraction = 1.5, cull_disabled) before a checker
-#                      wall: traced, the wall shows through it upside down and magnified; raster draws a white ball.
-#   --case=vertex      a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
+#                      wall: traced, the wall shows through it upside down and magnified; raster draws a black ball (a dielectric has no diffuse colour: ALBEDO 0).
+#   --case=glassabs   two absorbing glass bodies (an amber ball by the shader's default absorption, a green-blue bar
+#                      by the material's) and their tinted shadows under the sun; raster draws black bodies.
+#   --case=vertex     a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
@@ -105,7 +107,7 @@ func _ready():
 			wall.material_override = wall_m
 			add_child(wall)
 			var sh := Shader.new()
-			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform float rt_index_of_refraction = 1.5;\nvoid fragment() { ALBEDO = vec3(1.0); ROUGHNESS = 0.0; }\n"
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform float rt_index_of_refraction = 1.5;\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
 			var gm := ShaderMaterial.new()
 			gm.shader = sh
 			gm.set_shader_parameter("rt_index_of_refraction", 1.5)
@@ -115,6 +117,34 @@ func _ready():
 			ball.scale = Vector3(1.4, 1.4, 1.4)
 			ball.material_override = gm
 			add_child(ball)
+		"glassabs":
+			# Left: a ball whose absorption is only the shader's default (rt_absorption_per_m = (0.2, 1.5, 3.0) per
+			# metre: an amber tint, read through the shader-default fallback). Right: a thick bar, absorption set on
+			# the material (2.0, 0.6, 0.3), green-blue. Both cast tinted shadows on the floor under the sun; a
+			# shadow ray summing exp() factors per crossing overflowed to NaN here (black or garbage shadows).
+			var sh := Shader.new()
+			sh.code = "shader_type spatial;\nrender_mode cull_disabled;\nuniform float rt_index_of_refraction = 1.5;\nuniform vec3 rt_absorption_per_m = vec3(0.2, 1.5, 3.0);\nvoid fragment() { ALBEDO = vec3(0.0); ROUGHNESS = 0.0; }\n"
+			var ball_m := ShaderMaterial.new()
+			ball_m.shader = sh
+			var ball := MeshInstance3D.new()
+			ball.mesh = SphereMesh.new()
+			ball.position = Vector3(-1.1, 0.9, 0.5)
+			ball.scale = Vector3(1.4, 1.4, 1.4)
+			ball.material_override = ball_m
+			add_child(ball)
+			var bar_m := ShaderMaterial.new()
+			bar_m.shader = sh
+			bar_m.set_shader_parameter("rt_index_of_refraction", 1.5)
+			bar_m.set_shader_parameter("rt_absorption_per_m", Vector3(2.0, 0.6, 0.3))
+			var bar := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.8, 1.6, 0.8)
+			bar.mesh = bm
+			bar.position = Vector3(1.2, 0.8, 0.3)
+			bar.material_override = bar_m
+			add_child(bar)
+			# floor behind each, in their shadows (sun from -50 deg pitch, 30 deg yaw: shadows fall back and left)
+			probes = [Vector2(0.38, 0.45), Vector2(0.62, 0.45), Vector2(0.30, 0.62), Vector2(0.55, 0.30), Vector2(0.15, 0.85)]
 		"vertex":
 			var sh := Shader.new()
 			sh.code = "shader_type spatial;\nvarying float rest_y;\nvoid vertex() { rest_y = VERTEX.y; VERTEX.y += 0.4 * sin(VERTEX.x * 3.0); }\nvoid fragment() { ALBEDO = rest_y > 0.1 ? vec3(0.9, 0.1, 0.1) : (rest_y < -0.1 ? vec3(0.1, 0.1, 0.9) : vec3(0.2, 0.7, 0.3)); }\n"

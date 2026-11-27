@@ -3413,9 +3413,20 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			rt_state.orm ? 1.0f : get_float("metallic", 0.0f), get_float("specular", 0.5f));
 	// Also weights unshaded albedo, so it is read with the emission feature disabled.
 	mat.emission_indirect = get_float("emission_indirect_energy", 1.0f);
+	// The tracer's own rt_* uniforms: the material's value, else the shader's default (material_get_param() is nil
+	// for a uniform the material never set, so `uniform float rt_index_of_refraction = 1.5;` alone would be lost).
+	RendererRD::MaterialStorage::ShaderData *rt_param_shader = material_storage->material_get_shader_data(p_material_rid);
+	auto get_rt_param = [&](const StringName &p_param) -> Variant {
+		const Variant v = material_storage->material_get_param(p_material_rid, p_param);
+		return (v.get_type() != Variant::NIL || rt_param_shader == nullptr) ? v : rt_param_shader->get_default_parameter(p_param);
+	};
+	auto get_rt_float = [&](const StringName &p_param, float p_default) -> float {
+		const Variant v = get_rt_param(p_param);
+		return v.get_type() == Variant::FLOAT ? float(v) : p_default;
+	};
 	// Refraction is opt-in: a shader declares `uniform float rt_index_of_refraction`
 	// (1.0-2.0). The path tracer then reflects or refracts by Fresnel at its hits.
-	const float index_of_refraction = get_float("rt_index_of_refraction", 0.0f);
+	const float index_of_refraction = get_rt_float("rt_index_of_refraction", 0.0f);
 	if (index_of_refraction > 1.0f) {
 		mat.flags |= RT_MAT_FLAG_DIELECTRIC;
 		mat.surface_params.index_of_refraction = rt_unorm8(index_of_refraction - 1.0f);
@@ -3425,7 +3436,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		// unless `uniform float rt_outside_index_of_refraction` says otherwise,
 		// so a glass pane's inner face can be glass on one side, water on the other.
 		auto get_vector3 = [&](const StringName &p_param, float r_values[4]) {
-			const Variant value = material_storage->material_get_param(p_material_rid, p_param);
+			const Variant value = get_rt_param(p_param);
 			if (value.get_type() == Variant::VECTOR3) {
 				const Vector3 vector = value;
 				r_values[0] = vector.x;
@@ -3435,7 +3446,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		};
 		get_vector3("rt_absorption_per_m", mat.medium_absorption);
 		get_vector3("rt_outside_absorption_per_m", mat.outside_medium_absorption);
-		mat.medium_absorption[3] = get_float("rt_outside_index_of_refraction", 0.0f);
+		mat.medium_absorption[3] = get_rt_float("rt_outside_index_of_refraction", 0.0f);
 	}
 
 	// Addressing stored in fp16 slots, packed once below.
@@ -5446,7 +5457,8 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	r_key.cull_mode = _rt_cull_mode(p_shader);
 	r_key.sbt_offset = p_mat_data->rt_sbt_offset;
 	r_key.tlas_mask = p_tlas_mask;
-	r_key.opaque = !alpha_scissor;
+	// A dielectric stays out of the opaque geometry so its any-hit runs: shadow rays pass through it, absorbed.
+	r_key.opaque = !alpha_scissor && (p_mat_data->data.flags & RT_MAT_FLAG_DIELECTRIC) == 0;
 	r_material_flags = _rt_surface_mat_flags(p_shader, p_blend_class);
 	if (alpha_scissor) {
 		r_material_flags |= RT_MAT_FLAG_ALPHA_SCISSOR;

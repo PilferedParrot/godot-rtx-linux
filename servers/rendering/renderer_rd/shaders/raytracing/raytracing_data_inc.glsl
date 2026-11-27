@@ -199,3 +199,13 @@ vec3 rt_material_surface_params(MaterialData p_mat) {
 float rt_material_index_of_refraction(MaterialData p_mat) {
 	return 1.0 + unpackUnorm4x8(p_mat.surface_params).w;
 }
+
+// The optical depth a shadow ray gains where it crosses a dielectric at p_hit_t, given its optical depth started as
+// sigma_origin * p_ray_end_t: each crossing swaps sigma for the rest of the ray, so the terms add in any order, as
+// any-hit needs, and their sum is the ray's whole optical depth (never negative, but for rounding).
+vec3 rt_shadow_dielectric_crossing_optical_depth(MaterialData p_mat, bool p_is_front_face, float p_hit_t, float p_ray_end_t) {
+	vec3 entered_absorption = p_is_front_face ? p_mat.medium_absorption.xyz : p_mat.outside_medium_absorption.xyz;
+	vec3 left_absorption = p_is_front_face ? p_mat.outside_medium_absorption.xyz : p_mat.medium_absorption.xyz;
+	float rest_of_ray = max(p_ray_end_t - p_hit_t, 0.0);
+	return (entered_absorption - left_absorption) * rest_of_ray;
+}

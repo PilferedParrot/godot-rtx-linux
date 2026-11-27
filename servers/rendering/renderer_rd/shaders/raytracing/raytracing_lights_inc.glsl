@@ -273,16 +273,23 @@ bool lights_shadow_hull_hit(vec3 origin, vec3 direction, float max_dist) {
 // Uses SkipClosestHitShader so only any_hit (alpha test) and miss are invoked.
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
+// Dielectrics don't block: the ray goes straight through them (unbent), absorbed by each medium on the way. It
+// starts in the medium of the path being shaded, which is still in payload. The absorption is summed as optical
+// depth and exponentiated once at the end: a factor per crossing (exp(+sigma t) on leaving a medium) overflows,
+// in fp16 at an optical depth of 11, and gave inf * 0 = NaN under a sun. Optical depth is counted to at most
+// RT_SHADOW_MEDIA_MAX_T along the ray (a directional light's ray reaches far past any medium).
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
 	uint cull_flags = (p_shadow_mask & RT_SHADOW_CULL_BACK_BIT) != 0u ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
 	p_shadow_mask &= 0xFFu;
 	if (p_shadow_mask != 0u && lights_shadow_hull_hit(origin, direction, max_dist)) {
 		return vec3(0.0);
 	}
+	vec3 origin_absorption = rt_medium_absorption(payload.medium);
+	float media_end_t = min(max_dist - 0.001, RT_SHADOW_MEDIA_MAX_T);
 #ifdef USE_RAY_QUERY_SHADOWS
 	// Ray queries are faster but approximate custom or animated material outputs
 	// with a direct albedo texture sample.
-	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask | (cull_flags != 0u ? RT_SHADOW_CULL_BACK_BIT : 0u), 0.0, rng_state);
+	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask | (cull_flags != 0u ? RT_SHADOW_CULL_BACK_BIT : 0u), 0.0, origin_absorption, rng_state);
 #elif defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
@@ -295,6 +302,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	shadow_ps.medium = 0u;
 	path_pack(payload, shadow_ps);
+	shadow_media_store(payload, origin_absorption * media_end_t, media_end_t);
 
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas,
@@ -302,10 +310,11 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 			p_shadow_mask, 0, 0, 0,
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
+	vec3 optical_depth = shadow_media_optical_depth(payload);
 	shadow_ps = path_unpack(payload);
 	rng_state = shadow_ps.rng_state;
 	payload = saved_payload;
-	return hitObjectIsHitEXT(hitObject) ? vec3(0.0) : shadow_ps.throughput;
+	return hitObjectIsHitEXT(hitObject) ? vec3(0.0) : shadow_ps.throughput * exp(-max(optical_depth, vec3(0.0)));
 #else
 	// The miss shader copies accumulated transmittance to radiance.
 	// If an opaque hit occurs, miss is never called and radiance stays vec3(0.0).
@@ -322,6 +331,7 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	shadow_ps.medium = 0u;
 	path_pack(payload, shadow_ps);
+	shadow_media_store(payload, origin_absorption * media_end_t, media_end_t);
 
 	traceRayEXT(tlas,
 			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT | RT_SHADOW_OPACITY_FLAG | cull_flags,
@@ -329,8 +339,9 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 			origin, 0.001, direction, max_dist - 0.001, 0);
 
 	// Unpack the colored visibility written by the miss shader.
+	vec3 optical_depth = shadow_media_optical_depth(payload);
 	shadow_ps = path_unpack(payload);
-	vec3 transmittance = shadow_ps.radiance;
+	vec3 transmittance = shadow_ps.radiance * exp(-max(optical_depth, vec3(0.0)));
 	rng_state = shadow_ps.rng_state;
 
 	payload = saved_payload;

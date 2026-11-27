@@ -499,8 +499,11 @@ void main() {
 #if !defined(USE_SER)
 	// A shadow-ray miss returns its accumulated colored transmittance.
 	if (is_shadow_ray(ps.packed_bounces_flags)) {
+		vec3 media_optical_depth = shadow_media_optical_depth(payload);
+		float media_end_t = payload.hit_t;
 		ps.radiance = ps.throughput;
 		path_pack(payload, ps);
+		shadow_media_store(payload, media_optical_depth, media_end_t);
 		return;
 	}
 #endif
@@ -1006,6 +1009,17 @@ void main() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
 	MaterialData mat = rt_entry_material(geometry_idx);
+	// A shadow ray goes straight through a dielectric and swaps the medium
+	// absorbing it, adding to the optical depth its payload carries in fp32
+	// (shadow_media_store). In any-hit, gl_RayTmaxEXT is this hit, not the
+	// ray's end, so lights_trace_shadow_ray() passes the end in hit_t.
+	bool is_dielectric = (mat.flags & RT_MAT_FLAG_DIELECTRIC) != 0u;
+	if (is_dielectric && is_shadow_ray(payload.packed_bounces_flags)) {
+		vec3 optical_depth = shadow_media_optical_depth(payload) +
+				rt_shadow_dielectric_crossing_optical_depth(mat, rt_triangle_front_facing(geom), gl_HitTEXT, payload.hit_t);
+		shadow_media_store(payload, optical_depth, payload.hit_t);
+		ignoreIntersectionEXT;
+	}
 	bool transparent = (mat.flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 	bool alpha_scissor = (mat.flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
 	if (!transparent && !alpha_scissor) {
@@ -1096,6 +1110,8 @@ void main() {
 	// Transparent shadow candidates use stochastic coverage. Surviving rays
 	// accumulate a colored filter in the existing throughput payload.
 	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
+		vec3 media_optical_depth = shadow_media_optical_depth(payload);
+		float media_end_t = payload.hit_t;
 		PathState shadow_ps = path_unpack(payload);
 		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
 		bool blocks_light = rand(shadow_ps.rng_state) < shadow_alpha;
@@ -1103,6 +1119,7 @@ void main() {
 			shadow_ps.throughput *= mix(vec3(1.0), hit_tint, shadow_alpha);
 		}
 		path_pack(payload, shadow_ps);
+		shadow_media_store(payload, media_optical_depth, media_end_t);
 		if (!blocks_light) {
 			ignoreIntersectionEXT;
 		}

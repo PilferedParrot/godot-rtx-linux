@@ -128,6 +128,21 @@ void path_pack(inout PathPayload p, PathState s) {
 	p.medium = s.medium;
 }
 
+// A shadow ray's payload keeps the optical depth of the media it crosses in fp32: hit_t holds the ray's end (any-hit
+// sees only its own hit in gl_RayTmaxEXT), and the slots a shadow ray does not use hold the optical depth's rgb as
+// float bits. Optical depth is summed, never multiplied as exp() factors, which overflow fp16 (lights_trace_shadow_ray).
+// Code that path_packs a shadow payload reads them first and shadow_media_store()s them again after the pack.
+void shadow_media_store(inout PathPayload p, vec3 p_optical_depth, float p_end_t) {
+	p.hit_t = p_end_t;
+	p.oct_offset_nrm = floatBitsToUint(p_optical_depth.r);
+	p.oct_next_dir = floatBitsToUint(p_optical_depth.g);
+	p.medium = floatBitsToUint(p_optical_depth.b);
+}
+
+vec3 shadow_media_optical_depth(PathPayload p) {
+	return vec3(uintBitsToFloat(p.oct_offset_nrm), uintBitsToFloat(p.oct_next_dir), uintBitsToFloat(p.medium));
+}
+
 // Peel ray setup. p_scene_depth: NDC depth of the segment's opaque hit, 0.0 = far.
 void path_pack_peel(inout PathPayload p, PathState s, float p_scene_depth) {
 	path_pack(p, s);
