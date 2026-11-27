@@ -308,13 +308,21 @@ int get_common_create_flags(const NGXViewport &p_viewport, const sl::Resource &p
 	return flags;
 }
 
+// Super resolution presets. SDK 310.9.16's defaults are K (transformer) for DLAA, Quality and Balanced, M for Performance
+// and L for Ultra Performance. On an RTX 5070 Ti under Linux (drivers 595.99.02, SDK 310.9.16), M and L report success and
+// write a flat black picture at every output size, so a mode left at the SDK's default asks for K here; a preset the game
+// names (rendering/streamline/dlss_preset) is passed as it is.
+uint32_t super_resolution_preset_or_k(sl::DLSSPreset p_preset) {
+	return p_preset == sl::DLSSPreset::eDefault ? (uint32_t)NVSDK_NGX_DLSS_Hint_Render_Preset_K : (uint32_t)p_preset;
+}
+
 void set_super_resolution_preset_hints(NVSDK_NGX_Parameter *p_parameters, const sl::DLSSOptions &p_options) {
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, (uint32_t)p_options.dlaaPreset);
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, (uint32_t)p_options.qualityPreset);
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, (uint32_t)p_options.balancedPreset);
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, (uint32_t)p_options.performancePreset);
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, (uint32_t)p_options.ultraPerformancePreset);
-	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality, (uint32_t)p_options.ultraQualityPreset);
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, super_resolution_preset_or_k(p_options.dlaaPreset));
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, super_resolution_preset_or_k(p_options.qualityPreset));
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, super_resolution_preset_or_k(p_options.balancedPreset));
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, super_resolution_preset_or_k(p_options.performancePreset));
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, super_resolution_preset_or_k(p_options.ultraPerformancePreset));
+	NVSDK_NGX_Parameter_SetUI(p_parameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality, super_resolution_preset_or_k(p_options.ultraQualityPreset));
 }
 
 void set_ray_reconstruction_preset_hints(NVSDK_NGX_Parameter *p_parameters, const sl::DLSSDOptions &p_options) {
