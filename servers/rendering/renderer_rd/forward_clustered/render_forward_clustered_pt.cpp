@@ -284,6 +284,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			pt_sky_screen = raytracing->rt_has_sky_texture(rb.ptr());
 		}
 
+		// Tracing replaces the depth pre-pass that writes the normal-roughness buffer, so the primary hits fill it when a
+		// material (hint_normal_roughness_texture), a compositor effect or the debug view reads it. After bailaiOWO.
+		if (rb->get_can_be_storage() && (scene_state.used_normal_texture || ce_needs_normal_roughness || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER)) {
+			rb_data->ensure_normal_roughness_texture();
+			raytracing->set_normal_roughness_output(rb_data->get_normal_roughness());
+		} else {
+			raytracing->set_normal_roughness_output(RID());
+		}
 		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
 		if (rt_state) {

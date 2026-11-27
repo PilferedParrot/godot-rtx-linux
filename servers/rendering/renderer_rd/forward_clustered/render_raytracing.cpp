@@ -555,6 +555,7 @@ RenderRaytracing::~RenderRaytracing() {
 	if (mat_ubo_pool_buffer.is_valid()) {
 		_free_rid_if_valid(mat_ubo_pool_buffer);
 	}
+	_free_rid_if_valid(default_normal_roughness_image);
 
 	if (bindless_block) {
 		if (RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton()) {
@@ -6275,6 +6276,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BACKGROUND_COLOR_G] = p_state->background_color.g;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BACKGROUND_COLOR_B] = p_state->background_color.b;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SECONDARY_ROUGHNESS_MIN] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/secondary_roughness_min");
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_WRITE_NORMAL_ROUGHNESS] = normal_roughness_output.is_valid() ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -6554,6 +6556,24 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 43;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.append_id(caustics_rd_texture);
+		uniforms.push_back(u);
+	}
+
+	// Binding 44: the standard normal-roughness buffer, filled by the primary hits when something reads it
+	// (set_normal_roughness_output()); a 1x1 stand-in keeps the set valid otherwise. After bailaiOWO's rtx-godot.
+	{
+		if (!default_normal_roughness_image.is_valid()) {
+			RD::TextureFormat tf;
+			tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+			tf.width = 1;
+			tf.height = 1;
+			tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+			default_normal_roughness_image = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		}
+		RD::Uniform u;
+		u.binding = 44;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		u.append_id(normal_roughness_output.is_valid() ? normal_roughness_output : default_normal_roughness_image);
 		uniforms.push_back(u);
 	}
 

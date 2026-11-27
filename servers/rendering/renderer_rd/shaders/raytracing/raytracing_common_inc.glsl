@@ -191,6 +191,21 @@ void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
 // the first free slot past them so we do not collide with either.
 layout(set = 0, binding = 28, rg16f) uniform image2D rt_velocity_image;
 layout(set = 0, binding = 15, r32f) uniform image2D rt_depth_image;
+// The standard normal-roughness buffer the raster's depth pre-pass writes, which screen-space shaders
+// (hint_normal_roughness_texture), compositor effects and the normal-buffer debug view read. Tracing skips that
+// pre-pass, so the primary hits fill it when something asks (RT_PARAM_WRITE_NORMAL_ROUGHNESS); else a 1x1 stand-in.
+// After bailaiOWO's rtx-godot (f1df9c1d88).
+layout(set = 0, binding = 44, rgba8) uniform image2D rt_normal_roughness_image;
+
+// The raster pre-pass's encoding: view-space normal * 0.5 + 0.5, roughness in the static objects' half of alpha.
+void rt_write_primary_normal_roughness(vec3 p_world_normal, float p_roughness) {
+	if (get_rt_param(RT_PARAM_WRITE_NORMAL_ROUGHNESS) < 0.5) {
+		return;
+	}
+	mat3 view_basis = mat3(transpose(mat4(scene_data_block.data.view_matrix[0], scene_data_block.data.view_matrix[1], scene_data_block.data.view_matrix[2], vec4(0.0, 0.0, 0.0, 1.0))));
+	vec3 view_normal = normalize(view_basis * p_world_normal);
+	imageStore(rt_normal_roughness_image, ivec2(gl_LaunchIDEXT.xy), vec4(view_normal * 0.5 + 0.5, clamp(p_roughness, 0.0, 1.0) * (127.0 / 255.0)));
+}
 
 #ifdef DLSS_RR_ENABLED
 // Reflection through a plane with unit normal p_n; the sign of p_n does not matter.

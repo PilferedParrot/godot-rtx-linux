@@ -160,6 +160,7 @@ public:
 	static constexpr int RT_PARAM_BACKGROUND_COLOR_G = 27;
 	static constexpr int RT_PARAM_BACKGROUND_COLOR_B = 28;
 	static constexpr int RT_PARAM_SECONDARY_ROUGHNESS_MIN = 29; // rendering/pathtracing/secondary_roughness_min.
+	static constexpr int RT_PARAM_WRITE_NORMAL_ROUGHNESS = 30; // 1: primary hits fill the standard normal-roughness buffer.
 
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {

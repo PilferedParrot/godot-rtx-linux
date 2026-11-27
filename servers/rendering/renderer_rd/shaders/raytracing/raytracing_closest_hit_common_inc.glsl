@@ -1517,6 +1517,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
 	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
 
+	// The standard normal-roughness buffer, for screen-space shaders and compositor effects (primary ray, sample 0).
+	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
+		rt_write_primary_normal_roughness(N, m.roughness);
+	}
+
 	// Environment fog for this ray segment (before surface contribution).
 	apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
 

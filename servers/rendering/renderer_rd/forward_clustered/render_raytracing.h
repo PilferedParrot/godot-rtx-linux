@@ -1175,6 +1175,10 @@ struct RTViewportState {
 };
 
 class RenderRaytracing {
+	// The standard normal-roughness buffer the primary hits fill (RID() when nothing reads it), and its 1x1 stand-in.
+	RID normal_roughness_output;
+	RID default_normal_roughness_image;
+
 	friend class RenderForwardClustered;
 	friend class RenderForwardClusteredPT;
 	friend class RTTlasBuilder;
@@ -1577,6 +1581,9 @@ class RenderRaytracing {
 #endif
 
 public:
+	// Where the primary hits write the standard normal-roughness buffer (RGBA8, storage), or RID() for nowhere. Set before
+	// update_uniform_set() each frame.
+	void set_normal_roughness_output(RID p_texture) { normal_roughness_output = p_texture; }
 	void initialize(RenderForwardClustered *p_owner);
 
 	void cleanup_caches();

@@ -54,6 +54,10 @@ extends Node3D
 #   --case=furnace   a closed world of radiance 1 and no lights; eight spheres (white Lambertian, white plastic, white
 #                      mirror, white rough metal, coated white metal, the truck's paint, clear glass, coated white
 #                      plastic): none may come out brighter than 1. --accum=<n> averages the last n frames.
+#   --case=normalbuf the normal-roughness buffer screen-space shaders read, in its debug view: traced as raster.
+#   --case=ortho     an orthogonal camera over boxes of three heights: traced (and --rr, --sr) as raster.
+#   --case=skin      a skinned column bending to and fro beside a still box: traced as raster, its bent shadow; with
+#                      --mv motion on the bending half only; with --rr no smear (--still holds the pose).
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -69,6 +73,7 @@ var measure := false             # grazing: the glint share and mean of the lowe
 var moving_cam: Camera3D = null  # panemove: the camera slides sideways, looking at the same point
 var furnace: Array = []          # furnace: each sphere's label, centre, and its pixels' running sums
 var furnace_cam: Camera3D = null
+var skin_skel: Skeleton3D = null   # skin: bone 1 bends to and fro
 var accum := 1                   # --accum=<n>: the furnace's numbers are the mean of the last n frames
 
 func _ready():
@@ -88,6 +93,11 @@ func _ready():
 		# --mv: every pixel coloured by its motion vector (hue the way, brightness how far; black still, white NaN)
 		ProjectSettings.set_setting("rendering/pathtracing/debug_motion_vectors_per_pixel", true)
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
+	for a in args:
+		if a.begins_with("--guide="):
+			# --guide=diffuse|specular|normal: show that ray reconstruction guide image instead of the picture (with --rr)
+			get_viewport().debug_draw = {"diffuse": Viewport.DEBUG_DRAW_DLSS_RR_DIFFUSE_ALBEDO, "specular": Viewport.DEBUG_DRAW_DLSS_RR_SPECULAR_ALBEDO,
+				"normal": Viewport.DEBUG_DRAW_DLSS_RR_NORMAL_ROUGHNESS}[a.substr(8)]
 	if args.has("--sr"):
 		# --sr: DLSS super resolution from half the output's size, no denoiser
 		get_viewport().set("scaling_3d_mode", 6)
@@ -128,6 +138,74 @@ func _ready():
 	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate" and which != "furnace":
 		_floor()
 	match which:
+		"normalbuf":
+			# The normal-roughness buffer the raster's depth pre-pass writes, which screen-space shaders
+			# (hint_normal_roughness_texture) and compositor effects read: shown by the normal-buffer debug view.
+			# Traced it must show the sphere and box in view-space normals as the raster does, not black.
+			var m := StandardMaterial3D.new()
+			m.roughness = 0.5
+			var s := MeshInstance3D.new()
+			s.mesh = SphereMesh.new()
+			s.position = Vector3(-0.8, 0.5, 0)
+			s.material_override = m
+			add_child(s)
+			_box(Vector3(0.8, 0.5, 0), m)
+			get_viewport().debug_draw = Viewport.DEBUG_DRAW_NORMAL_BUFFER
+			probes = [Vector2(0.38, 0.55), Vector2(0.62, 0.55)]
+		"ortho":
+			# An orthogonal camera looking down at boxes at three heights over the floor: all three the same size
+			# on screen (no perspective), as the raster draws them; --rr and --sr keep them sharp and still.
+			cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+			cam.size = 5.0
+			cam.position = Vector3(2.0, 6.0, 2.0)
+			cam.look_at(Vector3.ZERO)
+			for i in 3:
+				var m := StandardMaterial3D.new()
+				m.albedo_color = [Color(0.8, 0.2, 0.2), Color(0.2, 0.8, 0.2), Color(0.2, 0.2, 0.8)][i]
+				var b := _box(Vector3(i * 1.4 - 1.4, 0.5 + i * 0.8, 0), m)
+				b.scale = Vector3(1.0, 1.0 + i * 1.6, 1.0)
+		"skin":
+			# A skinned column (two bones, the upper bending to and fro about z, 60 degrees each way) beside a still
+			# box: traced, the column bends as the raster draws it, casts its bent shadow, and with --mv its upper half
+			# carries motion while the box and floor stay black; with --rr it should not smear.
+			var box := BoxMesh.new()
+			box.size = Vector3(0.4, 2.0, 0.4)
+			box.subdivide_height = 24
+			var arr := box.get_mesh_arrays()
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var bones := PackedInt32Array()
+			var weights := PackedFloat32Array()
+			for v in verts:
+				var w1 := clampf((v.y + 0.2) / 0.4, 0.0, 1.0)   # the joint at the middle, blended over 0.4 m
+				bones.append_array([0, 1, 0, 0])
+				weights.append_array([1.0 - w1, w1, 0.0, 0.0])
+			arr[Mesh.ARRAY_BONES] = bones
+			arr[Mesh.ARRAY_WEIGHTS] = weights
+			var am := ArrayMesh.new()
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+			var skel := Skeleton3D.new()
+			skel.name = "Skel"
+			skel.position = Vector3(-0.6, 1.0, 0)
+			add_child(skel)
+			skel.add_bone("root")
+			skel.add_bone("upper")
+			skel.set_bone_parent(1, 0)
+			skel.set_bone_rest(0, Transform3D.IDENTITY)
+			skel.set_bone_rest(1, Transform3D(Basis.IDENTITY, Vector3(0, 0.0, 0)))
+			skel.reset_bone_poses()
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = Color(0.9, 0.5, 0.1)
+			var col := MeshInstance3D.new()
+			col.mesh = am
+			col.material_override = mat
+			skel.add_child(col)
+			col.skeleton = NodePath("..")
+			col.skin = skel.create_skin_from_rest_transforms()
+			skin_skel = skel
+			var bm := StandardMaterial3D.new()
+			bm.albedo_color = Color(0.3, 0.4, 0.8)
+			_box(Vector3(1.0, 0.5, 0), bm)
+			probes = [Vector2(0.4, 0.3), Vector2(0.6, 0.5)]
 		"furnace":
 			# A closed world of radiance 1 (a white background colour, energy 1), no lights, linear output: whatever a
 			# sphere reflects can be at most 1. The spheres, left to right, top row: white Lambertian with no specular
@@ -585,6 +663,8 @@ func _process(_d):
 		moving_cam.look_at(Vector3(0, 0.8, 0))
 	if moving_wall != null:
 		moving_wall.position.x = sin(frames * 0.05) * 1.2
+	if skin_skel != null and not OS.get_cmdline_user_args().has("--still"):
+		skin_skel.set_bone_pose_rotation(1, Quaternion(Vector3(0, 0, 1), sin(frames * 0.05) * deg_to_rad(60.0)))
 	if furnace_cam != null and frames > want - accum and frames <= want:
 		_furnace_accumulate()
 	if frames == want:

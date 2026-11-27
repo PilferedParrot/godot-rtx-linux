@@ -48,6 +48,7 @@
 #define RT_PARAM_BACKGROUND_COLOR_G 27 // rt_params[6].w
 #define RT_PARAM_BACKGROUND_COLOR_B 28 // rt_params[7].x
 #define RT_PARAM_SECONDARY_ROUGHNESS_MIN 29 // rt_params[7].y - least roughness past a non-singular bounce (path regularization)
+#define RT_PARAM_WRITE_NORMAL_ROUGHNESS 30 // rt_params[7].z - 1: primary hits fill the standard normal-roughness buffer
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
