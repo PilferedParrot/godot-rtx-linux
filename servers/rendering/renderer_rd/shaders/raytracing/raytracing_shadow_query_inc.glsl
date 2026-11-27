@@ -36,16 +36,16 @@ bool ray_query_alpha_test(uint geometry_idx, uint primitive_id, vec2 candidate_b
 
 // Colored transmittance along the ray, 0 when an opaque caster is hit. Transparent casters tint the light
 // stochastically by coverage, so all candidates must be visited (no opaque traversal flags).
-// Dielectrics don't block: the ray passes straight through, absorbed by each medium it runs through,
-// starting in one that absorbs p_origin_absorption per metre. The optical depth is summed and exponentiated once
+// Dielectrics don't block: the ray passes straight through, dimmed by each medium it runs through,
+// starting in one with an extinction of p_origin_extinction per metre. The optical depth is summed and exponentiated once
 // (raytracing_lights_inc.glsl, lights_trace_shadow_ray), counted to at most RT_SHADOW_MEDIA_MAX_T along the ray.
 #ifndef RT_SHADOW_MEDIA_MAX_T
 #define RT_SHADOW_MEDIA_MAX_T 10000.0
 #endif
-vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, vec3 p_origin_absorption, inout uint rng_state) {
+vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, vec3 p_origin_extinction, inout uint rng_state) {
 	vec3 transmittance = vec3(1.0);
 	float media_end_t = min(t_max, RT_SHADOW_MEDIA_MAX_T);
-	vec3 optical_depth = p_origin_absorption * media_end_t;
+	vec3 optical_depth = p_origin_extinction * media_end_t;
 	rayQueryEXT shadow_rq;
 	// Bit 8 of mask (RT_SHADOW_CULL_BACK_BIT, raytracing_data_inc.glsl): cull back faces.
 	uint cull_flags = (mask & 0x100u) != 0u ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
