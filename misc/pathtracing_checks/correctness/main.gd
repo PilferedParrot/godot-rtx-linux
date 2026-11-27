@@ -30,6 +30,9 @@ extends Node3D
 #   --case=paint      three panels facing the camera in the game truck's charcoal metallic paint (base 0.105 linear, metallic
 #                      0.72, roughness 0.26): left with its clear coat (1.0, roughness 0.2), middle without, right the same
 #                      but metallic 0: --rr should keep each as dark as without the denoiser (probes at the panels).
+#   --case=fluor      a dim world and a blue omni light with violet (light_violet_energy 2) over three grey spheres: left
+#                      FLUORESCENCE green, middle blue, right none. Traced, the left glows green, the middle blue (from the
+#                      violet alone), the right only blue-lit; raster has no FLUORESCENCE (all three blue-lit).
 #   --case=vertex    a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
@@ -244,6 +247,29 @@ func _ready():
 				var b := _box(Vector3(i * 1.6 - 1.6, 1.0, 1.0), m)
 				b.scale = Vector3(1.4, 1.4, 0.2)
 			probes = [Vector2(0.27, 0.5), Vector2(0.5, 0.5), Vector2(0.73, 0.5)]
+		"fluor":
+			env.sky.sky_material.energy_multiplier = 0.02
+			sun.light_energy = 0.0
+			for i in 3:
+				var sh := Shader.new()
+				var f: String = ["FLUORESCENCE = vec3(0.0, 0.8, 0.0); ", "FLUORESCENCE = vec3(0.0, 0.0, 0.8); ", ""][i]
+				sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.3); ROUGHNESS = 0.7; " + f + "}\n"
+				var m := ShaderMaterial.new()
+				m.shader = sh
+				var ball := MeshInstance3D.new()
+				ball.mesh = SphereMesh.new()
+				ball.position = Vector3(i * 1.6 - 1.6, 0.6, 0.5)
+				ball.scale = Vector3(1.2, 1.2, 1.2)
+				ball.material_override = m
+				add_child(ball)
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3(0, 2.2, 2.0)
+			lamp.light_color = Color(0.1, 0.2, 1.0)
+			lamp.light_energy = 4.0
+			lamp.omni_range = 8.0
+			lamp.set("light_violet_energy", 2.0)
+			add_child(lamp)
+			probes = [Vector2(0.27, 0.6), Vector2(0.5, 0.6), Vector2(0.73, 0.6)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
