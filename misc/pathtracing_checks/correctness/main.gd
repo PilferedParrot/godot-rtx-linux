@@ -27,7 +27,7 @@ extends Node3D
 #                      left only, and the right sphere glowing orange round its rim, traced.
 #   --under (with --case=water) puts the camera under the water (rt_camera_medium 5): the floor and box tinted, the
 #                      water's surface seen from below.
-#   --case=paint      three panels facing the camera in the game truck's charcoal metallic paint (base 0.105 linear, metallic
+#   --case=paint      three panels facing the camera in a pickup truck's charcoal metallic paint (base 0.105 linear, metallic
 #                      0.72, roughness 0.26): left with its clear coat (1.0, roughness 0.2), middle without, right the same
 #                      but metallic 0: --rr should keep each as dark as without the denoiser (probes at the panels).
 #   --case=fluor      a dim world and a blue omni light with violet (light_violet_energy 2) over three grey spheres: left
@@ -42,7 +42,7 @@ extends Node3D
 #   --case=emissivetex a dim world and a panel whose emission is a fine pattern (stripes and a grid, energy 4 over a dark
 #                      base): with --rr the pattern should stay as sharp as without the denoiser; prints the pattern's
 #                      contrast (the bright stripes' mean over the dark ones') across the panel's middle.
-#   --case=tailgate   the game truck's paint (charcoal metallic 0.72, roughness 0.26, clear coat 0.42) on an upright panel
+#   --case=tailgate   a pickup truck's paint (charcoal metallic 0.72, roughness 0.26, clear coat 0.42) on an upright panel
 #                      seen from above and behind as the chase camera sees the tailgate, over a sunlit grey floor, the
 #                      picture kept linear (HDR 2D): prints the panel's mean and 99th percentile over a patch. Compare
 #                      no upscaler at --spp=64 against --sr and --rr (--spp=1): all three should agree on the mean.
