@@ -74,7 +74,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 176 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -113,8 +113,17 @@ struct alignas(8) RT_GeometryData {
 	uint32_t material_flags;
 	uint32_t material_feedback_index; // Texture streaming feedback slot, UINT32_MAX = none.
 	uint32_t pad;
+	// For captured geometry: the mesh's own positions, which vertex() read before it moved them. Hit shaders re-run
+	// vertex() on these for the varyings. 0 when there are none. Compressed ones decode with the aabb fields above.
+	uint32_t rest_vertex_buffer_address_lo;
+	uint32_t rest_vertex_buffer_address_hi;
+	uint32_t rest_position_stride;
+	uint32_t rest_flags; // RT_REST_FLAG_*.
 };
-static_assert(sizeof(RT_GeometryData) == 160, "RT_GeometryData must be 160 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 176, "RT_GeometryData must be 176 bytes for std430");
+
+// RT_GeometryData::rest_flags bits (must match REST_FLAG_* in raytracing_inc.glsl).
+static constexpr uint32_t RT_REST_FLAG_COMPRESSED = 1u;
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;
@@ -689,6 +698,9 @@ struct RTDeformedGeometrySource {
 	RID current_vb;
 	uint32_t current_vb_offset = 0; // Byte offset of the surface's positions in `current_vb`.
 	bool captured = false; // Vertex capture output (RT_GEOM_FLAG_CAPTURED). Only `change_stamp` tells captures apart.
+	// For a capture, the skeleton or blend shape output its vertex() read, uncompressed. Invalid when vertex() read the
+	// mesh surface's own buffer.
+	RID rest_deformed_vb;
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
 	RID prev_vb; // Previous-frame positions for motion vectors. Optional.
 	uint64_t change_stamp = 0; // Changes when `current_vb` contents change.
