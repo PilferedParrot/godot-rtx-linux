@@ -3,7 +3,8 @@ extends Node3D
 #   --case=emissive    three texture-less emissive boxes, energy 1, 4 and 16, in a dim world: three brightnesses.
 #   --case=skynocube   sky background with ambient and reflection sources disabled: the sky keeps its gradient.
 #   --case=bgcolor     Environment.BG_COLOR (blue) background: blue, not black.
-#   --case=castshadow  two boxes over the floor, the left with cast_shadow off: only the right one shadows the floor.
+#   --case=castshadow  three boxes over the floor, cast_shadow off, shadows only, on: the left box and no shadow under
+#                      it, no middle box and its shadow, the right box and its shadow.
 #   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
 #   --case=vertex      a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
@@ -67,11 +68,11 @@ func _ready():
 		"castshadow":
 			sun.rotation_degrees = Vector3(-90, 0, 0)
 			var m := StandardMaterial3D.new()
-			var left := _box(Vector3(-1.5, 1.2, 0), m)
+			var left := _box(Vector3(-2.2, 1.2, 0), m)
 			left.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_box(Vector3(1.5, 1.2, 0), m)
-			# floor straight under each box, in front of it as the camera sees it
-			probes = [Vector2(0.27, 0.72), Vector2(0.73, 0.72)]
+			var mid := _box(Vector3(0, 1.2, 0), m)
+			mid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			_box(Vector3(2.2, 1.2, 0), m)
 		"triplanar":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
