@@ -68,6 +68,15 @@ At run time NGX looks for `libnvidia-ngx-dlss.so.*` and `libnvidia-ngx-dlssd.so.
 `GODOT_NGX_PATH`, if set, then beside the executable. A shipped game keeps those two files beside its executable,
 under NVIDIA's terms.
 
+Ship the two libraries byte for byte as NVIDIA publishes them. Each is signed (its `.nvsig` section) and NGX checks the
+file: with that section removed, or with one bit changed elsewhere in the file, `--verbose` prints `NGX: DLSS Super
+Resolution unavailable` (or `Ray Reconstruction unavailable`, and one warning that the path tracer runs without a
+denoiser) and that feature is off; nothing says why. So keep a packaging tool from rewriting them. Kees Tucker reports
+makepkg's strip step breaking the signatures in his Arch package, and turned it off (`options=(!strip)` in the
+`PKGBUILD`); under debhelper, `dh_strip -Xlibnvidia-ngx` leaves them alone. GNU strip 2.42 happens to write release
+310.9.16 back unchanged, which is no promise for another strip or another release: compare the SHA-256 of the files in
+your package with the two pinned in `misc/utility/ngx_sdk.py`.
+
 Note for anyone changing the tracer's shaders: SCons does not see that `shaders/environment/volumetric_fog_process.glsl`
 includes the ray tracing hit include (through `volumetric_fog_ray_query_inc.glsl`). After changing anything under
 `shaders/raytracing/`, delete `servers/rendering/renderer_rd/shaders/environment/volumetric_fog_process.glsl.gen.h`
@@ -274,6 +283,7 @@ first written as.
 | Caustics volume, reflection under water; the sun in the volume | Kees Tucker; ours after him | c5a7347894; e6e2a0d67b |
 | Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
 | Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
+| Embree built without AVX, so `-march=x86-64-v3` links; the DLSS libraries must not be stripped (section 2) | Kees Tucker | 2c94bfa620; his `godot-nvidia-rtx` 89fb212dc7 |
 | Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 99bc7d8f9b |
 | The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |
 | Storage buffers shared with CUDA | Kees Tucker | 48da6ebd79 |
