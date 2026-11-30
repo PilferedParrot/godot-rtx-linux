@@ -226,6 +226,7 @@ void rt_reset_fragment_outputs() {
 	specular = 0.5;
 	emission = vec3(0.0);
 	emission_indirect = 1.0;
+	fluorescence = vec3(0.0);
 	normal_map = vec3(0.5, 0.5, 1.0);
 	normal_map_depth = 1.0;
 	ao = 1.0;

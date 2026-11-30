@@ -33,6 +33,12 @@ extends Node3D
 #   --case=fluor      a dim world and a blue omni light with violet (light_violet_energy 2) over three grey spheres: left
 #                      FLUORESCENCE green, middle blue, right none. Traced, the left glows green, the middle blue (from the
 #                      violet alone), the right only blue-lit; raster has no FLUORESCENCE (all three blue-lit).
+#   --case=fluorderiv two grey spheres under the same lamp, both writing FLUORESCENCE green on the odd pixel columns only
+#                      (FRAGCOORD.x); the left one's shader also takes a derivative (fwidth), so the tracer runs it at
+#                      the two neighbour pixels before the hit, the right one's does not. Both must glow on the odd
+#                      columns alone: what a neighbour run wrote must not be left in the hit's outputs. Traced at full
+#                      size (no --sr, --rr) it prints each sphere's mean green over even and odd columns and
+#                      FLUORDERIV CHECK PASS or FAIL (exit 1).
 #   --case=grazing    the camera low over a long plane in a custom shader whose texture() reads a grey speckled with
 #                      single bright texels (an aggregate), 60 repeats over 40 m: with --sr (DLSS super resolution from
 #                      half size) or --rr the far plane should be an even grey as far as its mips go, with no single-pixel
@@ -83,6 +89,9 @@ var furnace: Array = []          # furnace: each sphere's label, centre, and its
 var furnace_cam: Camera3D = null
 var skin_skel: Skeleton3D = null   # skin: bone 1 bends to and fro
 var accum := 1                   # --accum=<n>: the furnace's numbers are the mean of the last n frames
+var stripes: Array[Vector3] = []   # fluorderiv: the spheres' centres, the one taking a derivative first, then the control
+var stripes_cam: Camera3D = null
+var exit_code := 0
 
 func _ready():
 	var args := OS.get_cmdline_user_args()
@@ -645,6 +654,35 @@ func _ready():
 			lamp.set("light_violet_energy", 2.0)
 			add_child(lamp)
 			probes = [Vector2(0.27, 0.6), Vector2(0.5, 0.6), Vector2(0.73, 0.6)]
+		"fluorderiv":
+			# Two shaders alike but for one call. A material that takes a derivative is run three times on a primary
+			# hit (the pixel to the right, the pixel below, the hit); the first two write FLUORESCENCE on the columns
+			# next to the odd ones, and that must be gone when the hit's own run does not write it.
+			env.sky.sky_material.energy_multiplier = 0.02
+			sun.light_energy = 0.0
+			for i in 2:
+				var sh := Shader.new()
+				var r: String = ["clamp(0.7 + fwidth(UV.x), 0.0, 1.0)", "0.7"][i]
+				sh.code = ("shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.3); ROUGHNESS = " + r + "; "
+					+ "if (mod(floor(FRAGCOORD.x), 2.0) == 1.0) { FLUORESCENCE = vec3(0.0, 0.8, 0.0); } }\n")
+				var m := ShaderMaterial.new()
+				m.shader = sh
+				var ball := MeshInstance3D.new()
+				ball.mesh = SphereMesh.new()
+				ball.position = Vector3(i * 2.4 - 1.2, 0.6, 0.5)
+				ball.scale = Vector3(1.2, 1.2, 1.2)
+				ball.material_override = m
+				add_child(ball)
+				stripes.append(ball.position)
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3(0, 2.2, 2.0)
+			lamp.light_color = Color(0.1, 0.2, 1.0)
+			lamp.light_energy = 4.0
+			lamp.omni_range = 8.0
+			lamp.set("light_violet_energy", 2.0)
+			add_child(lamp)
+			stripes_cam = cam
+			probes = [Vector2(0.424, 0.5), Vector2(0.576, 0.5)]
 		"glass", "glassmove":
 			var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
 			for y in 64:
@@ -766,6 +804,8 @@ func _process(_d):
 	if furnace_cam != null and frames > want - accum and frames <= want:
 		_furnace_accumulate()
 	if frames == want:
+		if stripes_cam != null:
+			_stripes_check(get_viewport().get_texture().get_image())
 		if shot != "":
 			var img := get_viewport().get_texture().get_image()
 			img.save_png(shot)
@@ -818,7 +858,39 @@ func _process(_d):
 			if furnace_cam != null:
 				out += _furnace_report(img)
 			print(out)
-		get_tree().quit()
+		get_tree().quit(exit_code)
+
+# fluorderiv: over the middle of each sphere, the mean linear green of the even and of the odd pixel columns. The
+# control (no derivative, one run) must glow on the odd columns; the sphere whose shader takes a derivative must
+# show the same odd-to-even ratio, not the even columns lit by what its neighbour runs wrote.
+func _stripes_check(img: Image):
+	var args := OS.get_cmdline_user_args()
+	var scale := float(img.get_width()) / get_viewport().get_visible_rect().size.x
+	var ratio := PackedFloat32Array()
+	var out := "PT-CHECK fluorderiv columns"
+	for centre in stripes:
+		var c2 := stripes_cam.unproject_position(centre) * scale
+		var r := (stripes_cam.unproject_position(centre + Vector3(0.6, 0, 0)) * scale - c2).length() * 0.5
+		var sum := [0.0, 0.0]
+		var n := [0, 0]
+		for y in range(int(c2.y - r), int(c2.y + r) + 1):
+			for x in range(int(c2.x - r), int(c2.x + r) + 1):
+				sum[x % 2] += img.get_pixel(x, y).srgb_to_linear().g
+				n[x % 2] += 1
+		var even: float = sum[0] / n[0]
+		var odd: float = sum[1] / n[1]
+		ratio.append(odd / maxf(even, 1e-5))
+		out += " (even %.4f odd %.4f, odd/even %.2f)" % [even, odd, ratio[ratio.size() - 1]]
+	print(out + " (derivative, control)")
+	if args.has("--raster") or args.has("--sr") or args.has("--rr"):
+		print("FLUORDERIV CHECK not applicable: it needs the traced picture at full size (no --raster, --sr, --rr)")
+		return
+	# 1.5: the control's odd columns clearly brighter than its even ones (two flat pictures must not pass);
+	# 0.75: the derivative sphere striped as the control is, within the difference in how the lamp falls on the two
+	var ok := ratio[1] >= 1.5 and ratio[0] >= ratio[1] * 0.75
+	print("FLUORDERIV CHECK " + ("PASS" if ok else "FAIL"))
+	if not ok:
+		exit_code = 1
 
 # The pixels inside 0.85 of each furnace sphere's radius on screen, summed frame by frame.
 func _furnace_accumulate():
