@@ -150,10 +150,19 @@ private:
 	HashSet<StringName> internal_functions;
 	HashSet<StringName> fragment_varyings;
 	HashSet<StringName> discard_functions;
+	const ShaderLanguage::BlockNode *current_block = nullptr;
+	HashMap<const ShaderLanguage::Node *, String> discard_expr_overrides;
 	int discard_tmp_counter = 0;
 
 	bool _node_matches_discard(const ShaderLanguage::Node *p_node, bool p_check_calls) const;
+	int _node_array_size(const ShaderLanguage::Node *p_node, const ShaderLanguage::BlockNode *p_block) const;
+	String _zero_init_code(const String &p_target, ShaderLanguage::DataType p_type, const StringName &p_struct_name, int p_array_size, int p_depth = 0) const;
+	String _temp_decl_code(const String &p_name, ShaderLanguage::DataType p_type, const StringName &p_struct_name, int p_array_size, ShaderLanguage::DataPrecision p_precision, const String &p_init = String()) const;
 	String _discard_return_code(const ShaderLanguage::FunctionNode *p_func) const;
+	void _hoist_expr_temp(const ShaderLanguage::Node *p_expr, int p_level, const ShaderLanguage::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions);
+	void _lower_lvalue_indices(const ShaderLanguage::Node *p_node, int p_level, const ShaderLanguage::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning);
+	void _lower_discard_expr(const ShaderLanguage::Node *p_node, int p_level, const ShaderLanguage::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning);
+	void _emit_discard_block_stmt(const ShaderLanguage::Node *p_stmt, int p_level, const ShaderLanguage::BlockNode *p_block, String &r_code, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning);
 
 	enum CoordScale {
 		COORD_SCALE_NONE,

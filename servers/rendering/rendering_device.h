@@ -1264,6 +1264,7 @@ private:
 
 	bool pipeline_cache_enabled = false;
 	size_t pipeline_cache_size = 0;
+	size_t pipeline_cache_pending_size = 0;
 	size_t pipeline_cache_max_size = 0; // Bytes; from rendering/rendering_device/pipeline_cache/max_size_mb.
 	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
 	String pipeline_cache_file_path;

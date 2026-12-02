@@ -33,6 +33,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
 #include "servers/rendering/rendering_device_driver.h"
@@ -508,6 +509,7 @@ public:
 private:
 	struct ShaderInfo {
 		String name;
+		uint64_t unique_id = 0;
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
@@ -781,6 +783,7 @@ private:
 		};
 		Sub closest_hit, any_hit, intersection;
 		uint32_t max_trace_recursion_depth = 0;
+		uint64_t layout_shader_id = 0;
 
 		static uint32_t _hash_sub(const Sub &p_sub, uint32_t h) {
 			h = hash_murmur3_one_64(p_sub.shader_id, h);
@@ -798,15 +801,17 @@ private:
 			h = _hash_sub(any_hit, h);
 			h = _hash_sub(intersection, h);
 			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
+			h = hash_murmur3_one_64(layout_shader_id, h);
 			return hash_fmix32(h);
 		}
 		bool operator==(const RTHitGroupLibraryKey &p_rhs) const {
 			return closest_hit == p_rhs.closest_hit && any_hit == p_rhs.any_hit && intersection == p_rhs.intersection &&
-					max_trace_recursion_depth == p_rhs.max_trace_recursion_depth;
+					max_trace_recursion_depth == p_rhs.max_trace_recursion_depth && layout_shader_id == p_rhs.layout_shader_id;
 		}
 	};
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;
 	Mutex rt_hit_group_library_cache_mutex; // raytracing_pipeline_create() can run off the render thread (async compile lane) concurrently with other callers (e.g. bootstrap builds).
+	SafeNumeric<uint64_t> rt_next_shader_id{ 1 };
 
 	RaytracingPipelineID _rt_get_or_build_hit_group_library(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);
 	RaytracingPipelineID _rt_pipeline_library_create(VectorView<PipelineShader> p_shaders, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader);

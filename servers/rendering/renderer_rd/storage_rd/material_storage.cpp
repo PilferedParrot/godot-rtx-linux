@@ -2546,26 +2546,31 @@ void MaterialStorage::_material_queue_update(Material *material, bool p_uniform,
 }
 
 void MaterialStorage::_update_queued_materials() {
-	SelfList<Material>::List copy;
+	struct PendingMaterialUpdate {
+		Material *material = nullptr;
+		bool uniform_dirty = false;
+		bool texture_dirty = false;
+	};
+	LocalVector<PendingMaterialUpdate> pending;
 	{
 		MutexLock lock(material_update_list_mutex);
 		while (SelfList<Material> *E = material_update_list.first()) {
-			DEV_ASSERT(E == &E->self()->update_element);
+			Material *material = E->self();
+			DEV_ASSERT(E == &material->update_element);
 			material_update_list.remove(E);
-			copy.add(E);
+			pending.push_back({ material, material->uniform_dirty, material->texture_dirty });
+			material->uniform_dirty = false;
+			material->texture_dirty = false;
 		}
 	}
 
-	while (SelfList<Material> *E = copy.first()) {
-		Material *material = E->self();
-		copy.remove(E);
+	for (const PendingMaterialUpdate &u : pending) {
+		Material *material = u.material;
 		bool uniforms_changed = false;
 
 		if (material->data) {
-			uniforms_changed = material->data->update_parameters(material->params, material->uniform_dirty, material->texture_dirty);
+			uniforms_changed = material->data->update_parameters(material->params, u.uniform_dirty, u.texture_dirty);
 		}
-		material->texture_dirty = false;
-		material->uniform_dirty = false;
 
 		if (uniforms_changed) {
 			//some implementations such as 3D renderer cache the material uniform set, so update is required

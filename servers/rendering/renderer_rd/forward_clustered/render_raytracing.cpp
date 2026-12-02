@@ -4918,16 +4918,20 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 	geom.layers = p_inst.layer_mask;
 	geom.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 	const RTMaterialData *mat_data = rt.process_material(material_rid, material_storage->material_get_rt_invalidation_counter(material_rid));
-	_rt_set_entry_material(geom, mat_data, 0, 1.0f);
+	const SceneShaderRaytracing::CustomShaderEntry *entry = rt_shader->get_custom_shader_entry(hg_index);
+	const bool proc_alpha_scissor = entry && entry->uses_alpha_clip;
+	const uint32_t proc_mat_flags = proc_alpha_scissor ? uint32_t(RT_MAT_FLAG_ALPHA_SCISSOR) : 0u;
+	_rt_set_entry_material(geom, mat_data, proc_mat_flags, 1.0f);
 	rt.geometry_data.push_back(geom);
 	RT_VALIDATE(RTGeometrySources sources; sources.vertex = ps->gpu_buffer; rt.geometry_sources.push_back(sources));
 	rt.tlas_instances.custom_indices.push_back(rt.geometry_data.size() - 1);
 	const Transform3D *motion_prev = nullptr;
 	rt.motion_indices.push_back(_motion(p_inst, motion_prev) ? _push_motion_transform(*motion_prev) : -1);
 
-	// Procedural instances disable triangle culling and are opaque.
+	// Procedural instances disable triangle culling; alpha-scissored or dielectric materials need any-hit.
+	const bool proc_opaque = !proc_alpha_scissor && (mat_data->data.flags & RT_MAT_FLAG_DIELECTRIC) == 0u;
 	const uint32_t inst_flags = RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT |
-			RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT;
+			(proc_opaque ? uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT) : 0u);
 	rt.tlas_instances.flags.push_back(inst_flags);
 	rt.tlas_instances.masks.push_back(p_masks.opaque);
 }

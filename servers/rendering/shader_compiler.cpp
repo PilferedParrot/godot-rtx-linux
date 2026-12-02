@@ -925,6 +925,78 @@ bool ShaderCompiler::_node_matches_discard(const SL::Node *p_node, bool p_check_
 	return false;
 }
 
+int ShaderCompiler::_node_array_size(const SL::Node *p_node, const SL::BlockNode *p_block) const {
+	if (!p_node) {
+		return 0;
+	}
+	int sz = p_node->get_array_size();
+	if (sz > 0) {
+		return sz;
+	}
+	if (p_node->type == SL::Node::NODE_TYPE_VARIABLE) {
+		const StringName &name = static_cast<const SL::VariableNode *>(p_node)->name;
+		for (const SL::BlockNode *b = p_block; b != nullptr; b = b->parent_block) {
+			if (const SL::BlockNode::Variable *v = b->variables.getptr(name)) {
+				return v->array_size;
+			}
+		}
+		if (function) {
+			for (const SL::FunctionNode::Argument &arg : function->arguments) {
+				if (arg.name == name) {
+					return arg.array_size;
+				}
+			}
+		}
+		if (shader) {
+			if (const SL::ShaderNode::Constant *c = shader->constants.getptr(name)) {
+				return c->array_size;
+			}
+			if (const SL::ShaderNode::Uniform *u = shader->uniforms.getptr(name)) {
+				return u->array_size;
+			}
+			if (const SL::ShaderNode::Varying *vy = shader->varyings.getptr(name)) {
+				return vy->array_size;
+			}
+		}
+	}
+	return 0;
+}
+
+String ShaderCompiler::_zero_init_code(const String &p_target, SL::DataType p_type, const StringName &p_struct_name, int p_array_size, int p_depth) const {
+	if (p_array_size > 0) {
+		String idx = "_rt_di" + itos(p_depth);
+		return "for (int " + idx + " = 0; " + idx + " < " + itos(p_array_size) + "; " + idx + "++) { " +
+				_zero_init_code(p_target + "[" + idx + "]", p_type, p_struct_name, 0, p_depth + 1) + "} ";
+	}
+	if (p_type == SL::TYPE_STRUCT) {
+		const SL::ShaderNode::Struct *st = shader ? shader->structs.getptr(p_struct_name) : nullptr;
+		if (!st || !st->shader_struct) {
+			return String();
+		}
+		String code;
+		for (const SL::MemberNode *m : st->shader_struct->members) {
+			code += _zero_init_code(p_target + "." + _mkid(m->name), m->datatype, m->struct_name, m->array_size, p_depth);
+		}
+		return code;
+	}
+	if (!SL::is_sampler_type(p_type) && p_type != SL::TYPE_VOID) {
+		return p_target + " = " + _typestr(p_type) + "(0); ";
+	}
+	return String();
+}
+
+String ShaderCompiler::_temp_decl_code(const String &p_name, SL::DataType p_type, const StringName &p_struct_name, int p_array_size, SL::DataPrecision p_precision, const String &p_init) const {
+	String t = (p_type == SL::TYPE_STRUCT) ? _mkid(p_struct_name) : (_prestr(p_precision, ShaderLanguage::is_float_type(p_type)) + _typestr(p_type));
+	String decl = t + " " + p_name;
+	if (p_array_size > 0) {
+		decl += "[" + itos(p_array_size) + "]";
+	}
+	if (!p_init.is_empty()) {
+		decl += " = " + p_init;
+	}
+	return decl + ";\n";
+}
+
 String ShaderCompiler::_discard_return_code(const SL::FunctionNode *p_func) const {
 	if (!p_func || p_func->return_type == SL::TYPE_VOID) {
 		return "return;";
@@ -933,13 +1005,344 @@ String ShaderCompiler::_discard_return_code(const SL::FunctionNode *p_func) cons
 		return "return " + _typestr(p_func->return_type) + "(0);";
 	}
 	String t = (p_func->return_type == SL::TYPE_STRUCT) ? _mkid(p_func->return_struct_name) : _typestr(p_func->return_type);
+	String code = t + " _rt_dret";
 	if (p_func->return_array_size > 0) {
-		return t + " _rt_dret[" + itos(p_func->return_array_size) + "]; return _rt_dret;";
+		code += "[" + itos(p_func->return_array_size) + "]";
 	}
-	return t + " _rt_dret; return _rt_dret;";
+	code += "; " + _zero_init_code("_rt_dret", p_func->return_type, p_func->return_struct_name, p_func->return_array_size) + "return _rt_dret;";
+	return code;
+}
+
+void ShaderCompiler::_hoist_expr_temp(const SL::Node *p_expr, int p_level, const SL::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions) {
+	if (!p_expr || discard_expr_overrides.has(p_expr)) {
+		return;
+	}
+	if (p_expr->type == SL::Node::NODE_TYPE_CONSTANT && p_expr->get_array_size() == 0) {
+		return;
+	}
+	SL::DataType dt = p_expr->get_datatype();
+	if (dt == SL::TYPE_VOID || SL::is_sampler_type(dt)) {
+		return;
+	}
+	String expr_code = _dump_node_code(p_expr, p_level, r_gen_code, p_actions, p_default_actions, false);
+	String tmp = "_rt_dt" + itos(discard_tmp_counter++);
+	r_preamble += _mktab(p_level) + _temp_decl_code(tmp, dt, StringName(p_expr->get_datatype_name()), _node_array_size(p_expr, p_block), SL::PRECISION_DEFAULT, expr_code);
+	discard_expr_overrides[p_expr] = tmp;
+}
+
+void ShaderCompiler::_lower_lvalue_indices(const SL::Node *p_node, int p_level, const SL::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning) {
+	if (!p_node || !_node_matches_discard(p_node, true)) {
+		return;
+	}
+	switch (p_node->type) {
+		case SL::Node::NODE_TYPE_ARRAY: {
+			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
+			_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+		} break;
+		case SL::Node::NODE_TYPE_MEMBER: {
+			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
+			_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+			_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+		} break;
+		case SL::Node::NODE_TYPE_OPERATOR: {
+			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
+			if (onode->op == SL::OP_INDEX && onode->arguments.size() == 2) {
+				_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			}
+		} break;
+		default:
+			break;
+	}
+}
+
+void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, const SL::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning) {
+	if (!p_node || !_node_matches_discard(p_node, true)) {
+		return;
+	}
+	switch (p_node->type) {
+		case SL::Node::NODE_TYPE_OPERATOR: {
+			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
+			switch (onode->op) {
+				case SL::OP_AND:
+				case SL::OP_OR: {
+					_lower_discard_expr(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					if (_node_matches_discard(onode->arguments[1], true)) {
+						String lhs = _dump_node_code(onode->arguments[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String tmp = "_rt_dt" + itos(discard_tmp_counter++);
+						r_preamble += _mktab(p_level) + "bool " + tmp + " = (" + lhs + ");\n";
+						String rhs_preamble;
+						_lower_discard_expr(onode->arguments[1], p_level + 1, p_block, rhs_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String rhs = _dump_node_code(onode->arguments[1], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String cond = (onode->op == SL::OP_AND) ? tmp : ("!" + tmp);
+						r_preamble += _mktab(p_level) + "if (" + cond + ") {\n" + rhs_preamble + _mktab(p_level + 1) + tmp + " = (" + rhs + ");\n" + _mktab(p_level) + "}\n";
+						discard_expr_overrides[onode] = tmp;
+					}
+				} break;
+				case SL::OP_SELECT_IF: {
+					_lower_discard_expr(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					if (_node_matches_discard(onode->arguments[1], true) || _node_matches_discard(onode->arguments[2], true)) {
+						String cond_code = _dump_node_code(onode->arguments[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+						SL::DataType dt = onode->get_datatype();
+						StringName sname(onode->get_datatype_name());
+						int asize = _node_array_size(onode, p_block);
+						String tmp = "_rt_dt" + itos(discard_tmp_counter++);
+						r_preamble += _mktab(p_level) + _temp_decl_code(tmp, dt, sname, asize, onode->return_precision_cache);
+						String zinit = _zero_init_code(tmp, dt, sname, asize);
+						if (!zinit.is_empty()) {
+							r_preamble += _mktab(p_level) + zinit + "\n";
+						}
+						String t_pre;
+						_lower_discard_expr(onode->arguments[1], p_level + 1, p_block, t_pre, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String t_code = _dump_node_code(onode->arguments[1], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String f_pre;
+						_lower_discard_expr(onode->arguments[2], p_level + 1, p_block, f_pre, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String f_code = _dump_node_code(onode->arguments[2], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+						r_preamble += _mktab(p_level) + "if (" + cond_code + ") {\n" + t_pre + _mktab(p_level + 1) + tmp + " = (" + t_code + ");\n" +
+								_mktab(p_level) + "} else {\n" + f_pre + _mktab(p_level + 1) + tmp + " = (" + f_code + ");\n" + _mktab(p_level) + "}\n";
+						discard_expr_overrides[onode] = tmp;
+					}
+				} break;
+				case SL::OP_ASSIGN:
+				case SL::OP_ASSIGN_ADD:
+				case SL::OP_ASSIGN_SUB:
+				case SL::OP_ASSIGN_MUL:
+				case SL::OP_ASSIGN_DIV:
+				case SL::OP_ASSIGN_SHIFT_LEFT:
+				case SL::OP_ASSIGN_SHIFT_RIGHT:
+				case SL::OP_ASSIGN_MOD:
+				case SL::OP_ASSIGN_BIT_AND:
+				case SL::OP_ASSIGN_BIT_OR:
+				case SL::OP_ASSIGN_BIT_XOR: {
+					_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				} break;
+				case SL::OP_CALL:
+				case SL::OP_CONSTRUCT:
+				case SL::OP_STRUCT: {
+					ERR_FAIL_COND(onode->arguments.is_empty() || onode->arguments[0]->type != SL::Node::NODE_TYPE_VARIABLE);
+					const SL::VariableNode *vnode = static_cast<const SL::VariableNode *>(onode->arguments[0]);
+					const bool is_internal_func = internal_functions.has(vnode->name);
+					const SL::FunctionNode *callee_func = nullptr;
+					if (onode->op == SL::OP_CALL && !is_internal_func) {
+						if (const SL::ShaderNode::Function *sf = shader->functions.getptr(vnode->name)) {
+							callee_func = sf->function;
+						}
+					}
+					const bool is_tex_func = (onode->op == SL::OP_CALL && is_internal_func && texture_functions.has(vnode->name));
+					int last_d = -1;
+					for (int i = 1; i < onode->arguments.size(); i++) {
+						if (_node_matches_discard(onode->arguments[i], true)) {
+							last_d = i;
+						}
+					}
+					for (int i = 1; i <= last_d; i++) {
+						const SL::Node *arg = onode->arguments[i];
+						bool is_out_qualifier = false;
+						if (onode->op == SL::OP_CALL) {
+							if (is_internal_func) {
+								is_out_qualifier = SL::is_builtin_func_out_parameter(vnode->name, i - 1);
+							} else if (callee_func != nullptr && (i - 1) < callee_func->arguments.size()) {
+								const SL::ArgumentQualifier q = callee_func->arguments[i - 1].qualifier;
+								is_out_qualifier = (q == SL::ARGUMENT_QUALIFIER_OUT || q == SL::ARGUMENT_QUALIFIER_INOUT);
+							}
+						}
+						if (_node_matches_discard(arg, true)) {
+							if (is_out_qualifier) {
+								_lower_lvalue_indices(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+							} else {
+								_lower_discard_expr(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+							}
+						} else if (i < last_d && !is_out_qualifier && !(is_tex_func && i == 1)) {
+							_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+						}
+					}
+					if (onode->op == SL::OP_CALL && !is_internal_func && discard_functions.has(vnode->name)) {
+						String call_code = _dump_node_code(onode, p_level, r_gen_code, p_actions, p_default_actions, p_assigning, true);
+						SL::DataType dt = onode->get_datatype();
+						if (dt == SL::TYPE_VOID) {
+							r_preamble += _mktab(p_level) + call_code + ";\n";
+							r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							discard_expr_overrides[onode] = String();
+						} else {
+							String tmp = "_rt_dt" + itos(discard_tmp_counter++);
+							r_preamble += _mktab(p_level) + _temp_decl_code(tmp, dt, StringName(onode->get_datatype_name()), onode->return_array_size, onode->return_precision_cache, call_code);
+							r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							discard_expr_overrides[onode] = tmp;
+						}
+					}
+				} break;
+				case SL::OP_INDEX: {
+					if (onode->arguments.size() == 2) {
+						if (_node_matches_discard(onode->arguments[0], true)) {
+							_lower_discard_expr(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+						} else if (_node_matches_discard(onode->arguments[1], true) &&
+								onode->arguments[0]->type != SL::Node::NODE_TYPE_VARIABLE &&
+								onode->arguments[0]->type != SL::Node::NODE_TYPE_ARRAY) {
+							_hoist_expr_temp(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+						}
+						_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+					}
+				} break;
+				default: {
+					int last_d = -1;
+					for (int i = 0; i < onode->arguments.size(); i++) {
+						if (_node_matches_discard(onode->arguments[i], true)) {
+							last_d = i;
+						}
+					}
+					for (int i = 0; i <= last_d; i++) {
+						const SL::Node *arg = onode->arguments[i];
+						if (_node_matches_discard(arg, true)) {
+							_lower_discard_expr(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+						} else if (i < last_d) {
+							_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+						}
+					}
+				} break;
+			}
+		} break;
+		case SL::Node::NODE_TYPE_ARRAY_CONSTRUCT: {
+			const SL::ArrayConstructNode *acnode = static_cast<const SL::ArrayConstructNode *>(p_node);
+			int last_d = -1;
+			for (int i = 0; i < acnode->initializer.size(); i++) {
+				if (_node_matches_discard(acnode->initializer[i], true)) {
+					last_d = i;
+				}
+			}
+			for (int i = 0; i <= last_d; i++) {
+				const SL::Node *init = acnode->initializer[i];
+				if (_node_matches_discard(init, true)) {
+					_lower_discard_expr(init, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				} else if (i < last_d) {
+					_hoist_expr_temp(init, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+				}
+			}
+		} break;
+		case SL::Node::NODE_TYPE_MEMBER: {
+			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
+			if (mnode->assign_expression != nullptr) {
+				_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				_lower_discard_expr(mnode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			} else {
+				const SL::Node *tail = mnode->call_expression ? mnode->call_expression : mnode->index_expression;
+				bool tail_d = _node_matches_discard(tail, true);
+				if (_node_matches_discard(mnode->owner, true)) {
+					_lower_discard_expr(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				} else if (tail_d) {
+					_hoist_expr_temp(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+				}
+				_lower_discard_expr(tail, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			}
+		} break;
+		case SL::Node::NODE_TYPE_ARRAY: {
+			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
+			if (anode->assign_expression != nullptr) {
+				_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				_lower_discard_expr(anode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			} else {
+				_lower_discard_expr(anode->call_expression ? anode->call_expression : anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			}
+		} break;
+		default:
+			break;
+	}
+}
+
+void ShaderCompiler::_emit_discard_block_stmt(const SL::Node *p_stmt, int p_level, const SL::BlockNode *p_block, String &r_code, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning) {
+	if (!p_stmt) {
+		return;
+	}
+	if (p_stmt->type == SL::Node::NODE_TYPE_CONTROL_FLOW) {
+		r_code += _dump_node_code(p_stmt, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+		return;
+	}
+	if (p_actions.discard_flag.is_empty() || !_node_matches_discard(p_stmt, true)) {
+		String scode = _dump_node_code(p_stmt, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+		if (!scode.is_empty()) {
+			r_code += _mktab(p_level) + scode + ";\n";
+		}
+		return;
+	}
+	if (p_stmt->type == SL::Node::NODE_TYPE_VARIABLE_DECLARATION) {
+		const SL::VariableDeclarationNode *vdnode = static_cast<const SL::VariableDeclarationNode *>(p_stmt);
+		String type_prefix = _constr(vdnode->is_const);
+		if (vdnode->datatype == SL::TYPE_STRUCT) {
+			type_prefix += _mkid(vdnode->struct_name);
+		} else {
+			type_prefix += _prestr(vdnode->precision) + _typestr(vdnode->datatype);
+		}
+		type_prefix += " ";
+		for (int i = 0; i < vdnode->declarations.size(); i++) {
+			const SL::VariableDeclarationNode::Declaration &decl = vdnode->declarations[i];
+			const bool is_array = decl.size > 0;
+			discard_expr_overrides.clear();
+			String preamble;
+			if (!is_array || decl.single_expression) {
+				if (!decl.initializer.is_empty()) {
+					_lower_discard_expr(decl.initializer[0], p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
+			} else if (!decl.initializer.is_empty()) {
+				int last_d = -1;
+				for (int j = 0; j < decl.initializer.size(); j++) {
+					if (_node_matches_discard(decl.initializer[j], true)) {
+						last_d = j;
+					}
+				}
+				for (int j = 0; j <= last_d; j++) {
+					if (_node_matches_discard(decl.initializer[j], true)) {
+						_lower_discard_expr(decl.initializer[j], p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					} else if (j < last_d) {
+						_hoist_expr_temp(decl.initializer[j], p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions);
+					}
+				}
+			}
+			String decl_code = type_prefix + _mkid(decl.name);
+			if (is_array) {
+				decl_code += "[";
+				if (decl.size_expression != nullptr) {
+					decl_code += _dump_node_code(decl.size_expression, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+				} else {
+					decl_code += itos(decl.size);
+				}
+				decl_code += "]";
+			}
+			if (!is_array || decl.single_expression) {
+				if (!decl.initializer.is_empty()) {
+					decl_code += "=" + _dump_node_code(decl.initializer[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
+			} else if (!decl.initializer.is_empty()) {
+				int size = decl.initializer.size();
+				decl_code += "=" + ((vdnode->datatype == SL::TYPE_STRUCT) ? _mkid(vdnode->struct_name) : _typestr(vdnode->datatype)) + "[" + itos(size) + "](";
+				for (int j = 0; j < size; j++) {
+					if (j > 0) {
+						decl_code += ",";
+					}
+					decl_code += _dump_node_code(decl.initializer[j], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
+				decl_code += ")";
+			}
+			discard_expr_overrides.clear();
+			r_code += preamble + _mktab(p_level) + decl_code + ";\n";
+		}
+		return;
+	}
+	discard_expr_overrides.clear();
+	String preamble;
+	_lower_discard_expr(p_stmt, p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+	String scode = _dump_node_code(p_stmt, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+	discard_expr_overrides.clear();
+	r_code += preamble;
+	if (!scode.is_empty()) {
+		r_code += _mktab(p_level) + scode + ";\n";
+	}
 }
 
 String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning, bool p_use_scope) {
+	if (const String *ov = discard_expr_overrides.getptr(p_node)) {
+		return *ov;
+	}
 	String code;
 
 	switch (p_node->type) {
@@ -1285,6 +1688,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			HashMap<StringName, String> function_code;
 
 			discard_functions.clear();
+			current_block = nullptr;
+			discard_expr_overrides.clear();
 			discard_tmp_counter = 0;
 			if (!p_actions.discard_flag.is_empty()) {
 				for (int i = 0; i < pnode->vfunctions.size(); i++) {
@@ -1348,22 +1753,20 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _mktab(p_level - 1) + "{\n";
 			}
 
+			const SL::BlockNode *prev_block = current_block;
+			current_block = bnode;
 			int i = 0;
 			for (List<ShaderLanguage::Node *>::ConstIterator itr = bnode->statements.begin(); itr != bnode->statements.end(); ++itr, ++i) {
-				String scode = _dump_node_code(*itr, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-
-				if ((*itr)->type == SL::Node::NODE_TYPE_CONTROL_FLOW || bnode->single_statement) {
-					code += scode; //use directly
+				if (bnode->single_statement) {
+					code += _dump_node_code(*itr, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 					if (bnode->use_comma_between_statements && i + 1 < bnode->statements.size()) {
 						code += ",";
 					}
 				} else {
-					code += _mktab(p_level) + scode + ";\n";
-					if (!p_actions.discard_flag.is_empty() && !bnode->single_statement && _node_matches_discard(*itr, true)) {
-						code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
-					}
+					_emit_discard_block_stmt(*itr, p_level, bnode, code, r_gen_code, p_actions, p_default_actions, p_assigning);
 				}
 			}
+			current_block = prev_block;
 			if (!bnode->single_statement) {
 				code += _mktab(p_level - 1) + "}\n";
 			}
@@ -2056,11 +2459,13 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			SL::ControlFlowNode *cfnode = (SL::ControlFlowNode *)p_node;
 			if (cfnode->flow_op == SL::FLOW_OP_IF) {
 				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
-					String tmp = "_rt_dc" + itos(discard_tmp_counter++);
-					code += _mktab(p_level) + "{\n";
-					code += _mktab(p_level + 1) + "bool " + tmp + " = (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");\n";
-					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
-					code += _mktab(p_level + 1) + "if (" + tmp + ")\n";
+					discard_expr_overrides.clear();
+					String cond_preamble;
+					_lower_discard_expr(cfnode->expressions[0], p_level + 1, current_block, cond_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String cond_code = _dump_node_code(cfnode->expressions[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					discard_expr_overrides.clear();
+					code += _mktab(p_level) + "{\n" + cond_preamble;
+					code += _mktab(p_level + 1) + "if (" + cond_code + ")\n";
 					code += _dump_node_code(cfnode->blocks[0], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
 					if (cfnode->blocks.size() == 2) {
 						code += _mktab(p_level + 1) + "else\n";
@@ -2077,13 +2482,13 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_SWITCH) {
 				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
-					String tmp = "_rt_ds" + itos(discard_tmp_counter++);
-					SL::DataType dtype = cfnode->expressions[0]->get_datatype();
-					String tstr = (dtype == SL::TYPE_INT || dtype == SL::TYPE_UINT) ? _typestr(dtype) : String("int");
-					code += _mktab(p_level) + "{\n";
-					code += _mktab(p_level + 1) + tstr + " " + tmp + " = (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");\n";
-					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
-					code += _mktab(p_level + 1) + "switch (" + tmp + ")\n";
+					discard_expr_overrides.clear();
+					String expr_preamble;
+					_lower_discard_expr(cfnode->expressions[0], p_level + 1, current_block, expr_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String expr_code = _dump_node_code(cfnode->expressions[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					discard_expr_overrides.clear();
+					code += _mktab(p_level) + "{\n" + expr_preamble;
+					code += _mktab(p_level + 1) + "switch (" + expr_code + ")\n";
 					code += _dump_node_code(cfnode->blocks[0], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
 					code += _mktab(p_level) + "}\n";
 				} else {
@@ -2098,10 +2503,22 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 			} else if (cfnode->flow_op == SL::FLOW_OP_DO) {
 				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
-					code += _mktab(p_level) + "do";
-					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
-					code += _mktab(p_level) + "while ((" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ") && !" + p_actions.discard_flag + ");\n";
-					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+					String first_flag = "_rt_df" + itos(discard_tmp_counter++);
+					discard_expr_overrides.clear();
+					String cond_preamble;
+					_lower_discard_expr(cfnode->expressions[0], p_level + 3, current_block, cond_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String cond_code = _dump_node_code(cfnode->expressions[0], p_level + 3, r_gen_code, p_actions, p_default_actions, p_assigning);
+					discard_expr_overrides.clear();
+					code += _mktab(p_level) + "{\n";
+					code += _mktab(p_level + 1) + "bool " + first_flag + " = true;\n";
+					code += _mktab(p_level + 1) + "while (true) {\n";
+					code += _mktab(p_level + 2) + "if (!" + first_flag + ") {\n" + cond_preamble;
+					code += _mktab(p_level + 3) + "if (!(" + cond_code + ")) { break; }\n";
+					code += _mktab(p_level + 2) + "}\n";
+					code += _mktab(p_level + 2) + first_flag + " = false;\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 3, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level + 1) + "}\n";
+					code += _mktab(p_level) + "}\n";
 				} else {
 					code += _mktab(p_level) + "do";
 					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
@@ -2109,34 +2526,77 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_WHILE) {
 				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
-					code += _mktab(p_level) + "while (true) {\n";
-					code += _mktab(p_level + 1) + "if (!(" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ") || " + p_actions.discard_flag + ") { break; }\n";
-					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					discard_expr_overrides.clear();
+					String cond_preamble;
+					_lower_discard_expr(cfnode->expressions[0], p_level + 1, current_block, cond_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String cond_code = _dump_node_code(cfnode->expressions[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					discard_expr_overrides.clear();
+					code += _mktab(p_level) + "while (true) {\n" + cond_preamble;
+					code += _mktab(p_level + 1) + "if (!(" + cond_code + ")) { break; }\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
 					code += _mktab(p_level) + "}\n";
-					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
 				} else {
 					code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
 					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_FOR) {
-				String left = _dump_node_code(cfnode->blocks[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-				String middle = _dump_node_code(cfnode->blocks[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-				String right = _dump_node_code(cfnode->blocks[2], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 				if (!p_actions.discard_flag.is_empty() && (_node_matches_discard(cfnode->blocks[0], true) || _node_matches_discard(cfnode->blocks[1], true) || _node_matches_discard(cfnode->blocks[2], true))) {
-					String cond = middle.is_empty() ? ("!" + p_actions.discard_flag) : ("!" + p_actions.discard_flag + " && (" + middle + ")");
-					code += _mktab(p_level) + "for (" + left + ";" + cond + ";" + right + ") {\n";
-					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { break; }\n";
-					code += _dump_node_code(cfnode->blocks[3], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String first_flag = "_rt_df" + itos(discard_tmp_counter++);
+					code += _mktab(p_level) + "{\n";
+					for (const SL::Node *st : cfnode->blocks[0]->statements) {
+						_emit_discard_block_stmt(st, p_level + 1, cfnode->blocks[0], code, r_gen_code, p_actions, p_default_actions, p_assigning);
+					}
+					code += _mktab(p_level + 1) + "bool " + first_flag + " = true;\n";
+					code += _mktab(p_level + 1) + "while (true) {\n";
+					if (!cfnode->blocks[2]->statements.is_empty()) {
+						code += _mktab(p_level + 2) + "if (!" + first_flag + ") {\n";
+						for (const SL::Node *st : cfnode->blocks[2]->statements) {
+							_emit_discard_block_stmt(st, p_level + 3, cfnode->blocks[2], code, r_gen_code, p_actions, p_default_actions, p_assigning);
+						}
+						code += _mktab(p_level + 2) + "}\n";
+					}
+					code += _mktab(p_level + 2) + first_flag + " = false;\n";
+					int cond_idx = 0;
+					int cond_count = cfnode->blocks[1]->statements.size();
+					for (const SL::Node *st : cfnode->blocks[1]->statements) {
+						if (cond_idx + 1 < cond_count) {
+							_emit_discard_block_stmt(st, p_level + 2, cfnode->blocks[1], code, r_gen_code, p_actions, p_default_actions, p_assigning);
+						} else {
+							discard_expr_overrides.clear();
+							String cond_pre;
+							_lower_discard_expr(st, p_level + 2, cfnode->blocks[1], cond_pre, r_gen_code, p_actions, p_default_actions, p_assigning);
+							String cond_code = _dump_node_code(st, p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+							discard_expr_overrides.clear();
+							code += cond_pre;
+							if (!cond_code.is_empty()) {
+								code += _mktab(p_level + 2) + "if (!(" + cond_code + ")) { break; }\n";
+							}
+						}
+						cond_idx++;
+					}
+					code += _dump_node_code(cfnode->blocks[3], p_level + 3, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level + 1) + "}\n";
 					code += _mktab(p_level) + "}\n";
-					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
 				} else {
+					String left = _dump_node_code(cfnode->blocks[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String middle = _dump_node_code(cfnode->blocks[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+					String right = _dump_node_code(cfnode->blocks[2], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 					code += _mktab(p_level) + "for (" + left + ";" + middle + ";" + right + ")\n";
 					code += _dump_node_code(cfnode->blocks[3], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 				}
 
 			} else if (cfnode->flow_op == SL::FLOW_OP_RETURN) {
 				if (cfnode->expressions.size()) {
-					code = "return " + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ";";
+					if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
+						discard_expr_overrides.clear();
+						String preamble;
+						_lower_discard_expr(cfnode->expressions[0], p_level + 1, current_block, preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+						String expr_code = _dump_node_code(cfnode->expressions[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+						discard_expr_overrides.clear();
+						code = _mktab(p_level) + "{\n" + preamble + _mktab(p_level + 1) + "return " + expr_code + ";\n" + _mktab(p_level) + "}\n";
+					} else {
+						code = "return " + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ";";
+					}
 				} else {
 					code = "return;";
 				}

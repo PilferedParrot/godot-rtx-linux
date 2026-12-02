@@ -155,9 +155,9 @@ float rt_ndc_depth(vec3 p_world_pos) {
 }
 
 #ifdef DLSS_RR_ENABLED
-layout(set = 0, binding = 9, rgba16f) uniform image2D dlss_rr_diffuse_albedo;
-layout(set = 0, binding = 10, rgba16f) uniform image2D dlss_rr_specular_albedo;
-layout(set = 0, binding = 11, rgba8_snorm) uniform image2D dlss_rr_normal_roughness;
+layout(set = 0, binding = 9, rgba16f) uniform coherent image2D dlss_rr_diffuse_albedo;
+layout(set = 0, binding = 10, rgba16f) uniform coherent image2D dlss_rr_specular_albedo;
+layout(set = 0, binding = 11, rgba8_snorm) uniform coherent image2D dlss_rr_normal_roughness;
 layout(set = 0, binding = 12, rg16f) uniform image2D dlss_rr_specular_motion_vectors;
 
 // Share of a surface's reflectance leaving through the specular lobe, by Rec. 709 luminance.
@@ -189,7 +189,8 @@ void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
 // Binding 14 is reserved for GlobalShaderUniformData (declared above).
 // Samplers occupy 16-27 (see raytracing_samplers_inc.glsl); velocity sits at
 // the first free slot past them so we do not collide with either.
-layout(set = 0, binding = 28, rg16f) uniform image2D rt_velocity_image;
+// Coherent: raygen reads back motion and depth that hit/miss shaders of the same dispatch wrote.
+layout(set = 0, binding = 28, rg16f) uniform coherent image2D rt_velocity_image;
 // Coherent: the raygen reads back what the hit and miss shaders of its own trace wrote (rt_write_guide_depth()), and
 // the Vulkan memory model only makes a callee's stores visible to its caller through coherent memory.
 layout(set = 0, binding = 15, r32f) uniform coherent image2D rt_depth_image;

@@ -672,19 +672,38 @@ void main() {
 			uint transmit_crossings_mark = dlss_rr_crossings_mark(transmit_crossings);
 #endif
 			ps.hit_t = -1.0; // A miss must not retain the previous segment's hit distance.
+			ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
 			path_pack(payload, ps);
 			float t_far = (bounce == 0u) ? composite_t_max : 10000.0;
-
+			PathState ps_entry = ps;
+			float opaque_tmin = 0.001;
+			for (uint discard_pass = 0u; discard_pass < 8u; discard_pass++) {
 #ifdef USE_SER
-			hitObjectEXT hitObject;
-			hitObjectTraceRayEXT(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
-			reorderThreadEXT(hitObject);
-			hitObjectExecuteShaderEXT(hitObject, 0);
+				hitObjectEXT hitObject;
+				hitObjectTraceRayEXT(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, opaque_tmin, ray_dir, t_far, 0);
+				reorderThreadEXT(hitObject);
+				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-			traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+				traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, opaque_tmin, ray_dir, t_far, 0);
 #endif
-
-			ps = path_unpack(payload);
+				ps = path_unpack(payload);
+				if ((ps.packed_bounces_flags & PEEL_HAS_CONTINUATION_FLAG) == 0u) {
+					break;
+				}
+				ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
+				float next_tmin = uintBitsToFloat(floatBitsToUint(ps.hit_t) + 1u);
+				if (discard_pass == 7u || next_tmin >= t_far) {
+					ps = ps_entry;
+					path_pack(payload, ps);
+					traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), 0u, 0, 0, 0, ray_origin, 0.001, ray_dir, max(t_far, 0.002), 0);
+					ps = path_unpack(payload);
+					break;
+				}
+				opaque_tmin = next_tmin;
+				ps = ps_entry;
+				path_pack(payload, ps);
+			}
+			ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
 #ifdef DLSS_RR_ENABLED
 			bool transmit_flag_left = (ps.packed_bounces_flags & DLSS_RR_TRANSMIT_PENDING_FLAG) != 0u;
 			if (bounce == 0u && transmit_flag_left) {
@@ -774,10 +793,12 @@ void main() {
 														: RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT;
 				uint layer_cap = min(uint(get_rt_param(layer_param)), 64u);
 				float peel_tmin = 0.001;
+				bool peel_first_layer = true;
+				uint peel_discard_skips = 0u;
 				for (uint l = 0u; l < layer_cap && T_total > (1.0 / 256.0) && peel_tmin < seg_end; l++) {
 					ps.hit_t = -1.0;
 					ps.packed_bounces_flags = flags_entry | PEEL_RAY_FLAG;
-					if (l == 0u) {
+					if (peel_first_layer) {
 						ps.packed_bounces_flags |= PEEL_FIRST_LAYER_FLAG;
 					}
 					ps.rng_state = continuation_rng;
@@ -791,6 +812,16 @@ void main() {
 					if (ps.hit_t < 0.0) {
 						break;
 					}
+					if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
+						ps.radiance = radiance_before_layer;
+						peel_tmin = uintBitsToFloat(floatBitsToUint(ps.hit_t) + 1u);
+						if (peel_discard_skips < 8u) {
+							peel_discard_skips++;
+							l--;
+						}
+						continue;
+					}
+					peel_first_layer = false;
 #ifdef DLSS_RR_ENABLED
 					// A layer seen straight through the primary glass clears the flag when it takes the guides.
 					bool layer_took_transmitted_guides = (flags_entry & DLSS_RR_TRANSMIT_PENDING_FLAG) != 0u &&
@@ -1037,15 +1068,15 @@ void main() {
 			}
 
 			// Sky velocity: the direction reprojected at infinity (w = 0) with the unjittered VPs, so only the camera's
-			// rotation moves the sky, never its translation. Orthogonal projections leave w = 0, so guard against / 0.
+			// rotation moves the sky, never its translation. Orthogonal projections (w = 0) and behind-camera w <= 0 skip reprojection.
 			{
 				vec4 curr_clip = curr_vp_unjittered * vec4(gl_WorldRayDirectionEXT, 0.0);
 				vec4 prev_clip = prev_vp_unjittered * vec4(gl_WorldRayDirectionEXT, 0.0);
 				vec2 sky_mv = vec2(0.0);
-				if (abs(curr_clip.w) > 1e-6 && abs(prev_clip.w) > 1e-6) {
+				if (curr_clip.w > 1e-4 && prev_clip.w > 1e-4) {
 					vec2 curr_uv = curr_clip.xy / curr_clip.w * 0.5 + 0.5;
 					vec2 prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
-					sky_mv = prev_uv - curr_uv;
+					sky_mv = clamp(prev_uv - curr_uv, vec2(-16.0), vec2(16.0));
 				}
 				imageStore(rt_velocity_image, pixel, vec4(sky_mv, 0.0, 0.0));
 #ifdef DLSS_RR_ENABLED
@@ -1248,8 +1279,6 @@ vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 // ============================================================================
 void main() {
 	HitData h = compute_hit_data();
-	write_primary_hit_depth(h.hit_pos);
-	write_primary_hit_velocity(h.hit_pos);
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	// Mesh UV / UV2 footprints; ShaderCompiler scales them per texture() call through the coordinate math.
@@ -1298,6 +1327,21 @@ void main() {
 
 #include "raytracing_custom_fragment_inc.glsl"
 #undef RT_HIT_DIFFERENTIALS
+
+	if (rt_discarded) {
+		PathState ps = path_unpack(payload);
+		ps.hit_t = gl_HitTEXT;
+		if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
+			ps.packed_bounces_flags = set_peel_alpha(ps.packed_bounces_flags, 0.0);
+			ps.packed_bounces_flags &= ~(PEEL_RAY_FLAG | PEEL_DEPTH_BARRIER_HIT_FLAG | PEEL_HAS_CONTINUATION_FLAG);
+		} else {
+			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
+		}
+		path_pack(payload, ps);
+		return;
+	}
+	write_primary_hit_depth(h.hit_pos);
+	write_primary_hit_velocity(h.hit_pos);
 
 	// After the custom code: the footprint code reads material uniforms and overwrites rt_uv_ddx/ddy with the finest one.
 	/* RT_CUSTOM_TEXTURE_FOOTPRINT */
@@ -1358,6 +1402,8 @@ void main() {
 	shade_and_bounce(h, m);
 #else
 	// HG0: StandardMaterial3D evaluation.
+	write_primary_hit_depth(h.hit_pos);
+	write_primary_hit_velocity(h.hit_pos);
 	MaterialData mat = rt_entry_material(h.geometry_idx);
 	MaterialUV muv = material_uv_from_world(mat, geometries[h.geometry_idx], h.uv, h.hit_pos, h.geometry_normal);
 	rt_material_uv_apply_cone(muv, material_uv1_channel(mat), h.uv_density, h);
@@ -1535,48 +1581,80 @@ void main() {
 	// (shadow_media_store). In any-hit, gl_RayTmaxEXT is this hit, not the
 	// ray's end, so lights_trace_shadow_ray() passes the end in hit_t.
 	bool is_dielectric = (mat.flags & RT_MAT_FLAG_DIELECTRIC) != 0u;
-	if (is_dielectric && is_shadow_ray(payload.packed_bounces_flags)) {
+	bool transparent = (mat.flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
+	bool alpha_scissor = (mat.flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
+	if (is_dielectric && !transparent && !alpha_scissor && is_shadow_ray(payload.packed_bounces_flags)) {
+		bool early_front = rt_triangle_front_facing(geom);
+#ifdef ENABLE_INTERSECTION_SHADERS
+		if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
+			mat3 mrot = mat3(gl_ObjectToWorldEXT);
+			mat3 nmat = mat3(normalize(mrot[0]), normalize(mrot[1]), normalize(mrot[2]));
+			vec3 pn = normalize(nmat * normalize(unpackSnorm4x8(hit_attribs.packed_normal).xyz));
+			early_front = (dot(pn, -gl_WorldRayDirectionEXT) > 0.0);
+		}
+#endif
 		vec3 optical_depth = shadow_media_optical_depth(payload) +
-				rt_shadow_dielectric_crossing_optical_depth(mat, rt_triangle_front_facing(geom), gl_HitTEXT, payload.hit_t);
+				rt_shadow_dielectric_crossing_optical_depth(mat, early_front, gl_HitTEXT, payload.hit_t);
 		shadow_media_store(payload, optical_depth, payload.hit_t);
 		ignoreIntersectionEXT;
 	}
-	bool transparent = (mat.flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
-	bool alpha_scissor = (mat.flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
 	if (!transparent && !alpha_scissor) {
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
 
-	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
-	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
-
 	float hit_alpha = 1.0;
 	vec3 hit_tint = vec3(1.0);
 	float scissor_threshold = -1.0;
+	bool ah_front_face = false;
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	// Compute hit data inline (cannot include closest_hit_common_inc here).
 	uint rt_geometry_idx = geometry_idx;
-	vec2 rt_uv = fetch_uv(geom, i0, i1, i2, bary);
-	vec2 rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
-	TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(
 			normalize(model_rotation[0]),
 			normalize(model_rotation[1]),
 			normalize(model_rotation[2]));
-
-	vec3 rt_normal = normalize(normal_matrix * ah_tbn.normal);
-	vec3 rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
-	vec3 rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
-
-	bool rt_front_face = rt_triangle_front_facing(geom);
-	rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
-
 	vec3 rt_hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
-	vec4 rt_color = fetch_color(geom, i0, i1, i2, bary);
+	vec2 rt_uv;
+	vec2 rt_uv2;
+	vec3 rt_normal;
+	vec3 rt_tangent;
+	vec3 rt_bitangent;
+	bool rt_front_face;
+	vec4 rt_color;
+
+#ifdef ENABLE_INTERSECTION_SHADERS
+	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
+		rt_uv = hit_attribs.bary_or_uv;
+		rt_uv2 = rt_uv;
+		vec3 obj_normal = normalize(unpackSnorm4x8(hit_attribs.packed_normal).xyz);
+		vec3 obj_tangent = normalize(unpackSnorm4x8(hit_attribs.packed_tangent).xyz);
+		rt_normal = normalize(normal_matrix * obj_normal);
+		rt_tangent = normalize(normal_matrix * obj_tangent);
+		rt_bitangent = cross(rt_normal, rt_tangent);
+		rt_front_face = (dot(rt_normal, -gl_WorldRayDirectionEXT) > 0.0);
+		if (!rt_front_face) {
+			rt_normal = -rt_normal;
+		}
+		rt_color = vec4(1.0);
+	} else
+#endif
+	{
+		uint i0, i1, i2;
+		get_triangle_indices(geom, i0, i1, i2);
+		vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+		rt_uv = fetch_uv(geom, i0, i1, i2, bary);
+		rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
+		TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
+		rt_normal = normalize(normal_matrix * ah_tbn.normal);
+		rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
+		rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
+		rt_front_face = rt_triangle_front_facing(geom);
+		rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
+		rt_color = fetch_color(geom, i0, i1, i2, bary);
+	}
+	ah_front_face = rt_front_face;
 
 #include "raytracing_custom_fragment_inc.glsl"
 
@@ -1590,6 +1668,10 @@ void main() {
 #else
 	// HG0: StandardMaterial3D alpha evaluation.
 	{
+		uint i0, i1, i2;
+		get_triangle_indices(geom, i0, i1, i2);
+		vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+		ah_front_face = rt_triangle_front_facing(geom);
 		vec3 world_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
 		vec3 world_normal = vec3(0.0, 1.0, 0.0);
 		if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
@@ -1621,6 +1703,13 @@ void main() {
 			ignoreIntersectionEXT;
 		}
 	} else if (!transparent && hit_alpha < 0.5) {
+		ignoreIntersectionEXT;
+	}
+	// Dielectric shadow optical depth runs after fragment discard / alpha scissor rejection.
+	if (is_dielectric && is_shadow_ray(payload.packed_bounces_flags)) {
+		vec3 optical_depth = shadow_media_optical_depth(payload) +
+				rt_shadow_dielectric_crossing_optical_depth(mat, ah_front_face, gl_HitTEXT, payload.hit_t);
+		shadow_media_store(payload, optical_depth, payload.hit_t);
 		ignoreIntersectionEXT;
 	}
 	// Alpha-0 texels of Mix/OIT/Add/Sub layers contribute nothing; skip them so

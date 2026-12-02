@@ -74,9 +74,9 @@ extends Node3D
 #   --case=slab      a thin slab (one quad, uniform int rt_slab_medium = 2, rt_slab_thickness_m 0.1) on the left and a box
 #                      of the same glass 0.1 m thick on the right, both turned 40 degrees before a checker wall: traced,
 #                      the two tint and shift the wall alike (--noshift: the slab's ray not shifted, rt_slab_shifts_ray).
-#   --case=helperdiscard four quads before a blue background, discarding on their right halves inside helper functions
-#                      (void helper followed by ALPHA=1.0, nested helpers, non-void/bool helpers, blend_premul_alpha +
-#                      depth_draw_always): prints probe colors and HELPERDISCARD CHECK PASS or FAIL (exit 1).
+#   --case=helperdiscard eight quads before a blue background, discarding on their right halves inside helper functions
+#                      (void helper, nested helpers, non-void helpers, blend_premul_alpha + depth_draw_always, short-circuit &&,
+#                      struct return + chain return, for-update with continue, multi-declarator + ternary + fwidth): prints PASS/FAIL (exit 1).
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
 var want := 60
@@ -784,8 +784,8 @@ func _ready():
 		"helperdiscard":
 			env.sky.sky_material.energy_multiplier = 0.02
 			sun.light_energy = 0.0
-			cam.position = Vector3(0, 1.0, 4.8)
-			cam.look_at(Vector3(0, 1.0, 0))
+			cam.position = Vector3(0, 0.95, 5.4)
+			cam.look_at(Vector3(0, 0.95, 0))
 			var bg_sh := Shader.new()
 			bg_sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.0); EMISSION = vec3(0.0, 0.25, 0.95); }\n"
 			var bg_m := ShaderMaterial.new()
@@ -794,18 +794,26 @@ func _ready():
 			bg_qm.size = Vector2(10.0, 6.0)
 			var bg := MeshInstance3D.new()
 			bg.mesh = bg_qm
-			bg.position = Vector3(0, 1.0, -0.5)
+			bg.position = Vector3(0, 0.95, -0.5)
 			bg.material_override = bg_m
 			add_child(bg)
 			var shader_codes := [
-				# 1. void helper followed by statements overwriting EMISSION and ALPHA
+				# 0. void helper followed by statements overwriting EMISSION and ALPHA
 				"shader_type spatial;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
-				# 2. nested helpers (outer -> inner -> discard)
+				# 1. nested helpers (outer -> inner -> discard)
 				"shader_type spatial;\nvoid inner_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid outer_discard(vec2 uv, inout vec3 out_col) {\n\tinner_discard(uv);\n\tout_col = vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tvec3 c = vec3(0.0);\n\touter_discard(UV, c);\n\tEMISSION = c;\n\tALPHA = 1.0;\n}\n",
-				# 3. non-void helpers + conditional discard expression
+				# 2. non-void helpers + conditional discard expression
 				"shader_type spatial;\nbool keep_or_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn true;\n}\nvec3 color_or_discard(vec2 uv) {\n\tif (!keep_or_discard(uv)) { return vec3(0.0); }\n\treturn vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tif (keep_or_discard(UV)) {\n\t\tEMISSION = color_or_discard(UV);\n\t}\n}\n",
-				# 4. blend_premul_alpha + depth_draw_always calling discard in a helper
+				# 3. blend_premul_alpha + depth_draw_always calling discard in a helper
 				"shader_type spatial;\nrender_mode blend_premul_alpha, depth_draw_always;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
+				# 4. short-circuit && / || expression guard
+				"shader_type spatial;\nbool keep_or_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn true;\n}\nbool paint(vec2 uv, inout vec3 col) {\n\tif (keep_or_discard(uv)) { col = vec3(0.95, 0.15, 0.05); return true; }\n\treturn false;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tvec3 col = vec3(0.0);\n\tif (!(!keep_or_discard(UV) && paint(UV, col)) && paint(UV, col)) {\n\t\tEMISSION = col;\n\t}\n}\n",
+				# 5. struct-returning helper (zero-initialized _rt_dret) + return expression
+				"shader_type spatial;\nstruct HitRes { vec3 col; float alpha; };\nHitRes eval_hit(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\tHitRes r;\n\tr.col = vec3(0.95, 0.15, 0.05);\n\tr.alpha = 1.0;\n\treturn r;\n}\nvec3 color_via_ret(vec2 uv) {\n\treturn eval_hit(uv).col;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tHitRes hr = eval_hit(UV);\n\tEMISSION = color_via_ret(UV);\n\tALPHA = hr.alpha;\n}\n",
+				# 6. for loop with comma update + continue + discard in update expression
+				"shader_type spatial;\nfloat step_discard(vec2 uv, int idx) {\n\tif (idx > 0 && uv.x > 0.5) { discard; }\n\treturn 1.0;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tvec3 c = vec3(0.0);\n\tfor (int i = 0; i < 2; i++, step_discard(UV, i), c = vec3(0.95, 0.15, 0.05)) {\n\t\tif (i == 0) { continue; }\n\t}\n\tEMISSION = c;\n\tALPHA = 1.0;\n}\n",
+				# 7. multi-declarator + ternary ?: + fwidth derivative-dependent discard
+				"shader_type spatial;\nfloat keep_left(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn 1.0;\n}\nfloat drop_deriv(vec2 uv, float d) {\n\tif (uv.x > 0.5 && d >= 0.0) { discard; }\n\treturn 1.0;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tfloat d = length(fwidth(UV));\n\tfloat k = 0.0, w = (UV.x < 0.5) ? keep_left(UV) : drop_deriv(UV, d);\n\tEMISSION = vec3(0.95, 0.15, 0.05) * (w + k);\n\tALPHA = w;\n}\n",
 			]
 			for i in shader_codes.size():
 				var sh := Shader.new()
@@ -813,10 +821,12 @@ func _ready():
 				var m := ShaderMaterial.new()
 				m.shader = sh
 				var qm := QuadMesh.new()
-				qm.size = Vector2(1.1, 1.4)
+				qm.size = Vector2(1.1, 1.1)
 				var q := MeshInstance3D.new()
 				q.mesh = qm
-				q.position = Vector3(i * 1.4 - 2.1, 1.0, 0.0)
+				var col := i % 4
+				var row := i / 4
+				q.position = Vector3(col * 1.4 - 2.1, 1.65 - row * 1.4, 0.0)
 				q.material_override = m
 				add_child(q)
 				helperdiscard_quads.append(q.position)
