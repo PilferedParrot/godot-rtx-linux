@@ -51,9 +51,10 @@ vec4 custom3_attrib = vec4(0.0);
 vec3 eye_offset = vec3(0.0);
 float global_prev_time = 0.0;
 
-// Global so rt_run_fragment_shader() can `return` on discard and keep its outputs.
+// Global so rt_run_fragment_shader() and helper functions can unwind on discard and keep outputs.
 vec3 albedo = vec3(1.0);
 float alpha = 1.0;
+bool rt_discarded = false;
 float metallic = 0.0;
 float specular = 0.5;
 vec3 emission = vec3(0.0);
@@ -120,6 +121,11 @@ vec4 rt_deriv_y[RT_DERIV_SLOTS];
 
 // Records or differences one call's argument; true with r_dx, r_dy when the derivative is known.
 bool rt_derivative(vec4 p_value, out vec4 r_dx, out vec4 r_dy) {
+	if (rt_discarded) {
+		r_dx = vec4(0.0);
+		r_dy = vec4(0.0);
+		return false;
+	}
 	int k = rt_deriv_slot;
 	rt_deriv_slot++;
 	r_dx = vec4(0.0);
@@ -222,6 +228,7 @@ void rt_reset_fragment_outputs() {
 	rt_point_size = 1.0;
 	albedo = vec3(1.0);
 	alpha = 1.0;
+	rt_discarded = false;
 	metallic = 0.0;
 	specular = 0.5;
 	emission = vec3(0.0);

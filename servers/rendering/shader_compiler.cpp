@@ -823,6 +823,122 @@ String ShaderCompiler::_texture_footprint_code(const IdentifierActions &p_action
 	return code;
 }
 
+bool ShaderCompiler::_node_matches_discard(const SL::Node *p_node, bool p_check_calls) const {
+	if (!p_node) {
+		return false;
+	}
+	switch (p_node->type) {
+		case SL::Node::NODE_TYPE_BLOCK: {
+			const SL::BlockNode *bnode = static_cast<const SL::BlockNode *>(p_node);
+			for (const SL::Node *stmt : bnode->statements) {
+				if (_node_matches_discard(stmt, p_check_calls)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_VARIABLE_DECLARATION: {
+			const SL::VariableDeclarationNode *vdnode = static_cast<const SL::VariableDeclarationNode *>(p_node);
+			for (const SL::VariableDeclarationNode::Declaration &decl : vdnode->declarations) {
+				if (_node_matches_discard(decl.size_expression, p_check_calls)) {
+					return true;
+				}
+				for (const SL::Node *init : decl.initializer) {
+					if (_node_matches_discard(init, p_check_calls)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_CONSTANT: {
+			const SL::ConstantNode *cnode = static_cast<const SL::ConstantNode *>(p_node);
+			if (cnode->array_size > 0 && !cnode->array_declarations.is_empty()) {
+				for (const SL::Node *init : cnode->array_declarations[0].initializer) {
+					if (_node_matches_discard(init, p_check_calls)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_OPERATOR: {
+			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
+			if (p_check_calls && onode->op == SL::OP_CALL && !onode->arguments.is_empty() && onode->arguments[0]->type == SL::Node::NODE_TYPE_VARIABLE) {
+				const SL::VariableNode *vnode = static_cast<const SL::VariableNode *>(onode->arguments[0]);
+				if (discard_functions.has(vnode->name)) {
+					return true;
+				}
+			}
+			for (const SL::Node *arg : onode->arguments) {
+				if (_node_matches_discard(arg, p_check_calls)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_CONTROL_FLOW: {
+			const SL::ControlFlowNode *cfnode = static_cast<const SL::ControlFlowNode *>(p_node);
+			if (!p_check_calls && cfnode->flow_op == SL::FLOW_OP_DISCARD) {
+				return true;
+			}
+			for (const SL::Node *expr : cfnode->expressions) {
+				if (_node_matches_discard(expr, p_check_calls)) {
+					return true;
+				}
+			}
+			for (const SL::BlockNode *blk : cfnode->blocks) {
+				if (_node_matches_discard(blk, p_check_calls)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_MEMBER: {
+			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
+			return _node_matches_discard(mnode->owner, p_check_calls) ||
+					_node_matches_discard(mnode->index_expression, p_check_calls) ||
+					_node_matches_discard(mnode->assign_expression, p_check_calls) ||
+					_node_matches_discard(mnode->call_expression, p_check_calls);
+		}
+		case SL::Node::NODE_TYPE_ARRAY: {
+			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
+			return _node_matches_discard(anode->index_expression, p_check_calls) ||
+					_node_matches_discard(anode->assign_expression, p_check_calls) ||
+					_node_matches_discard(anode->call_expression, p_check_calls);
+		}
+		case SL::Node::NODE_TYPE_ARRAY_CONSTRUCT: {
+			const SL::ArrayConstructNode *acnode = static_cast<const SL::ArrayConstructNode *>(p_node);
+			for (const SL::Node *init : acnode->initializer) {
+				if (_node_matches_discard(init, p_check_calls)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_VARIABLE:
+		case SL::Node::NODE_TYPE_STRUCT:
+		case SL::Node::NODE_TYPE_SHADER:
+		case SL::Node::NODE_TYPE_FUNCTION:
+			return false;
+	}
+	return false;
+}
+
+String ShaderCompiler::_discard_return_code(const SL::FunctionNode *p_func) const {
+	if (!p_func || p_func->return_type == SL::TYPE_VOID) {
+		return "return;";
+	}
+	if (p_func->return_array_size == 0 && p_func->return_type != SL::TYPE_STRUCT) {
+		return "return " + _typestr(p_func->return_type) + "(0);";
+	}
+	String t = (p_func->return_type == SL::TYPE_STRUCT) ? _mkid(p_func->return_struct_name) : _typestr(p_func->return_type);
+	if (p_func->return_array_size > 0) {
+		return t + " _rt_dret[" + itos(p_func->return_array_size) + "]; return _rt_dret;";
+	}
+	return t + " _rt_dret; return _rt_dret;";
+}
+
 String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning, bool p_use_scope) {
 	String code;
 
@@ -1168,6 +1284,26 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 
 			HashMap<StringName, String> function_code;
 
+			discard_functions.clear();
+			discard_tmp_counter = 0;
+			if (!p_actions.discard_flag.is_empty()) {
+				for (int i = 0; i < pnode->vfunctions.size(); i++) {
+					if (_node_matches_discard(pnode->vfunctions[i].function->body, false)) {
+						discard_functions.insert(pnode->vfunctions[i].name);
+					}
+				}
+				bool changed = true;
+				while (changed) {
+					changed = false;
+					for (int i = 0; i < pnode->vfunctions.size(); i++) {
+						if (!discard_functions.has(pnode->vfunctions[i].name) && _node_matches_discard(pnode->vfunctions[i].function->body, true)) {
+							discard_functions.insert(pnode->vfunctions[i].name);
+							changed = true;
+						}
+					}
+				}
+			}
+
 			//code for functions
 			for (int i = 0; i < pnode->vfunctions.size(); i++) {
 				SL::FunctionNode *fnode = pnode->vfunctions[i].function;
@@ -1223,6 +1359,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					}
 				} else {
 					code += _mktab(p_level) + scode + ";\n";
+					if (!p_actions.discard_flag.is_empty() && !bnode->single_statement && _node_matches_discard(*itr, true)) {
+						code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+					}
 				}
 			}
 			if (!bnode->single_statement) {
@@ -1916,15 +2055,41 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 		case SL::Node::NODE_TYPE_CONTROL_FLOW: {
 			SL::ControlFlowNode *cfnode = (SL::ControlFlowNode *)p_node;
 			if (cfnode->flow_op == SL::FLOW_OP_IF) {
-				code += _mktab(p_level) + "if (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
-				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
-				if (cfnode->blocks.size() == 2) {
-					code += _mktab(p_level) + "else\n";
-					code += _dump_node_code(cfnode->blocks[1], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
+					String tmp = "_rt_dc" + itos(discard_tmp_counter++);
+					code += _mktab(p_level) + "{\n";
+					code += _mktab(p_level + 1) + "bool " + tmp + " = (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");\n";
+					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+					code += _mktab(p_level + 1) + "if (" + tmp + ")\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+					if (cfnode->blocks.size() == 2) {
+						code += _mktab(p_level + 1) + "else\n";
+						code += _dump_node_code(cfnode->blocks[1], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+					}
+					code += _mktab(p_level) + "}\n";
+				} else {
+					code += _mktab(p_level) + "if (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					if (cfnode->blocks.size() == 2) {
+						code += _mktab(p_level) + "else\n";
+						code += _dump_node_code(cfnode->blocks[1], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					}
 				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_SWITCH) {
-				code += _mktab(p_level) + "switch (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
-				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
+					String tmp = "_rt_ds" + itos(discard_tmp_counter++);
+					SL::DataType dtype = cfnode->expressions[0]->get_datatype();
+					String tstr = (dtype == SL::TYPE_INT || dtype == SL::TYPE_UINT) ? _typestr(dtype) : String("int");
+					code += _mktab(p_level) + "{\n";
+					code += _mktab(p_level + 1) + tstr + " " + tmp + " = (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");\n";
+					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+					code += _mktab(p_level + 1) + "switch (" + tmp + ")\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level) + "}\n";
+				} else {
+					code += _mktab(p_level) + "switch (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_CASE) {
 				code += _mktab(p_level) + "case " + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ":\n";
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
@@ -1932,18 +2097,42 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _mktab(p_level) + "default:\n";
 				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
 			} else if (cfnode->flow_op == SL::FLOW_OP_DO) {
-				code += _mktab(p_level) + "do";
-				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
-				code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");";
+				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
+					code += _mktab(p_level) + "do";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level) + "while ((" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ") && !" + p_actions.discard_flag + ");\n";
+					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+				} else {
+					code += _mktab(p_level) + "do";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ");";
+				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_WHILE) {
-				code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
-				code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				if (!p_actions.discard_flag.is_empty() && _node_matches_discard(cfnode->expressions[0], true)) {
+					code += _mktab(p_level) + "while (true) {\n";
+					code += _mktab(p_level + 1) + "if (!(" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ") || " + p_actions.discard_flag + ") { break; }\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level) + "}\n";
+					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+				} else {
+					code += _mktab(p_level) + "while (" + _dump_node_code(cfnode->expressions[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")\n";
+					code += _dump_node_code(cfnode->blocks[0], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_FOR) {
 				String left = _dump_node_code(cfnode->blocks[0], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 				String middle = _dump_node_code(cfnode->blocks[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 				String right = _dump_node_code(cfnode->blocks[2], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
-				code += _mktab(p_level) + "for (" + left + ";" + middle + ";" + right + ")\n";
-				code += _dump_node_code(cfnode->blocks[3], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				if (!p_actions.discard_flag.is_empty() && (_node_matches_discard(cfnode->blocks[0], true) || _node_matches_discard(cfnode->blocks[1], true) || _node_matches_discard(cfnode->blocks[2], true))) {
+					String cond = middle.is_empty() ? ("!" + p_actions.discard_flag) : ("!" + p_actions.discard_flag + " && (" + middle + ")");
+					code += _mktab(p_level) + "for (" + left + ";" + cond + ";" + right + ") {\n";
+					code += _mktab(p_level + 1) + "if (" + p_actions.discard_flag + ") { break; }\n";
+					code += _dump_node_code(cfnode->blocks[3], p_level + 2, r_gen_code, p_actions, p_default_actions, p_assigning);
+					code += _mktab(p_level) + "}\n";
+					code += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+				} else {
+					code += _mktab(p_level) + "for (" + left + ";" + middle + ";" + right + ")\n";
+					code += _dump_node_code(cfnode->blocks[3], p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
 
 			} else if (cfnode->flow_op == SL::FLOW_OP_RETURN) {
 				if (cfnode->expressions.size()) {
@@ -1966,7 +2155,15 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					used_flag_pointers.insert("DISCARD");
 				}
 
-				code = p_actions.discard_replacement.is_empty() ? "discard;" : p_actions.discard_replacement;
+				if (!p_actions.discard_flag.is_empty()) {
+					String prefix = p_actions.discard_flag + " = true;";
+					if (!p_actions.discard_replacement.is_empty()) {
+						prefix += " " + p_actions.discard_replacement;
+					}
+					code = _mktab(p_level) + "{ " + prefix + " " + _discard_return_code(function) + " }\n";
+				} else {
+					code = p_actions.discard_replacement.is_empty() ? "discard;" : p_actions.discard_replacement;
+				}
 			} else if (cfnode->flow_op == SL::FLOW_OP_CONTINUE) {
 				code = "continue;";
 			} else if (cfnode->flow_op == SL::FLOW_OP_BREAK) {
