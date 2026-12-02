@@ -77,7 +77,7 @@ makepkg's strip step breaking the signatures in his Arch package, and turned it 
 310.9.16 back unchanged, which is no promise for another strip or another release: compare the SHA-256 of the files in
 your package with the two pinned in `misc/utility/ngx_sdk.py`.
 
-`shaders/raytracing/` include dependencies in `shaders/effects/SCsub` and `shaders/environment/SCsub` are tracked by SCons.
+`shaders/raytracing/` include dependencies in `shaders/environment/SCsub` are tracked by SCons.
 
 ## 4. Run: a traced, DLSS-upscaled, ray-reconstructed window
 

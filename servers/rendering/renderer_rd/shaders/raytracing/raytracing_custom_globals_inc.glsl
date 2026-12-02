@@ -144,7 +144,7 @@ bool rt_derivative(vec4 p_value, out vec4 r_dx, out vec4 r_dy) {
 		return false;
 	}
 	if (k >= rt_deriv_count_x || k >= rt_deriv_count_y) {
-		return false; // A neighbour pass returned (discard) before reaching this call.
+		return false; // A neighbour pass returned early or took a different branch before reaching this call.
 	}
 	r_dx = rt_deriv_x[k] - p_value;
 	r_dy = rt_deriv_y[k] - p_value;

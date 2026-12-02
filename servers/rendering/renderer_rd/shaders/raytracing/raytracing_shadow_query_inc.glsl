@@ -57,7 +57,10 @@ vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, fl
 		}
 		uint geometry_idx = RT_RQ_GEOMETRY_IDX(shadow_rq, false);
 		uint mat_flags = rt_entry_material_flags(geometry_idx);
-		if ((mat_flags & RT_MAT_FLAG_DIELECTRIC) != 0u) {
+		bool is_dielectric = (mat_flags & RT_MAT_FLAG_DIELECTRIC) != 0u;
+		bool transparent_shadow = (mat_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
+		bool alpha_scissor = (mat_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
+		if (is_dielectric && !transparent_shadow && !alpha_scissor) {
 #ifdef RT_MEDIA_COUNT
 			bool is_front_face = rayQueryGetIntersectionFrontFaceEXT(shadow_rq, false) != ((geometries[geometry_idx].flags & FLAG_FACING_INVERTED) != 0u);
 			optical_depth += rt_shadow_dielectric_crossing_optical_depth(rt_entry_material(geometry_idx), is_front_face,
@@ -65,19 +68,40 @@ vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, fl
 #endif // Without the media table (volumetric fog), dielectrics pass light unabsorbed.
 			continue;
 		}
-		if ((mat_flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_ALPHA_SCISSOR)) == 0u) {
+		if (!transparent_shadow && !alpha_scissor) {
 			rayQueryConfirmIntersectionEXT(shadow_rq);
 			continue;
 		}
 
-		bool transparent_shadow = (mat_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 		// The albedo sample below would be meaningless, so like raster, cast no shadow. Faded opaque
 		// materials only need the instance fade.
 		if (transparent_shadow && (mat_flags & (RT_MAT_FLAG_NO_RAY_QUERY_ALPHA | RT_MAT_FLAG_INSTANCE_FADE)) == RT_MAT_FLAG_NO_RAY_QUERY_ALPHA) {
+			if (is_dielectric) {
+#ifdef RT_MEDIA_COUNT
+				bool is_front_face = rayQueryGetIntersectionFrontFaceEXT(shadow_rq, false) != ((geometries[geometry_idx].flags & FLAG_FACING_INVERTED) != 0u);
+				optical_depth += rt_shadow_dielectric_crossing_optical_depth(rt_entry_material(geometry_idx), is_front_face,
+						rayQueryGetIntersectionTEXT(shadow_rq, false), media_end_t);
+#endif
+			}
 			continue;
 		}
 
 		vec4 surface = ray_query_surface(geometry_idx, rayQueryGetIntersectionPrimitiveIndexEXT(shadow_rq, false), rayQueryGetIntersectionBarycentricsEXT(shadow_rq, false), lod);
+		if (is_dielectric) {
+			if ((mat_flags & RT_MAT_FLAG_INSTANCE_FADE) != 0u) {
+				if (surface.a <= 0.0) {
+					continue;
+				}
+			} else if (alpha_scissor && surface.a < 0.5) {
+				continue;
+			}
+#ifdef RT_MEDIA_COUNT
+			bool is_front_face = rayQueryGetIntersectionFrontFaceEXT(shadow_rq, false) != ((geometries[geometry_idx].flags & FLAG_FACING_INVERTED) != 0u);
+			optical_depth += rt_shadow_dielectric_crossing_optical_depth(rt_entry_material(geometry_idx), is_front_face,
+					rayQueryGetIntersectionTEXT(shadow_rq, false), media_end_t);
+#endif
+			continue;
+		}
 		if (transparent_shadow && rand(rng_state) >= surface.a) {
 			transmittance *= mix(vec3(1.0), surface.rgb, surface.a);
 		} else if (transparent_shadow || surface.a >= 0.5) {

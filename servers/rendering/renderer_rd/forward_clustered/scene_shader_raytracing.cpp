@@ -626,6 +626,9 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["DISCARD"] = &detected_alpha_clip;
 	actions.discard_flag = "rt_discarded";
 	actions.discard_replacement = "alpha = 0.0;";
+	// Only discard/unwind on the center hit (pass 2); derivative neighbour passes 0 and 1
+	// act as Vulkan helper invocations so later dFdx/dFdy/fwidth calls still record their slots.
+	actions.discard_guard = "rt_deriv_pass == 2";
 
 	// Blend transparents need the per-HG any-hit for exact peel/accumulation.
 	bool detected_alpha = false;

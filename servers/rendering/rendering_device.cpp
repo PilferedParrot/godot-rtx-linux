@@ -9701,16 +9701,19 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 
 	if (FileAccess::exists(pipeline_cache_file_path)) {
 		Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::READ);
-		const uint64_t file_size = f.is_valid() ? f->get_length() : 0;
-		f.unref();
+		if (f.is_null()) {
+			return Vector<uint8_t>();
+		}
+		const uint64_t file_size = f->get_length();
 		if (file_size > pipeline_cache_max_size) {
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; discarding it.", file_size / (1024.0f * 1024.0f)));
-			DirAccess::remove_absolute(pipeline_cache_file_path);
+			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; ignoring it.", file_size / (1024.0f * 1024.0f)));
 			return Vector<uint8_t>();
 		}
 
-		Error file_error;
-		Vector<uint8_t> file_data = FileAccess::get_file_as_bytes(pipeline_cache_file_path, &file_error);
+		Vector<uint8_t> file_data = f->get_buffer(int64_t(file_size));
+		if (uint64_t(file_data.size()) != file_size || f->get_error() != OK) {
+			return Vector<uint8_t>();
+		}
 		return file_data;
 	} else {
 		return Vector<uint8_t>();
@@ -9787,6 +9790,11 @@ void RenderingDevice::_save_pipeline_cache(void *p_data) {
 		MutexLock lock(self->_thread_safe_);
 		pending_size = self->pipeline_cache_pending_size;
 		cache_blob = self->driver->pipeline_cache_serialize();
+		if (uint64_t(cache_blob.size()) > self->pipeline_cache_max_size) {
+			self->pipeline_cache_full = true;
+			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", cache_blob.size() / (1024.0f * 1024.0f)));
+			return;
+		}
 	}
 
 	if (cache_blob.is_empty()) {
@@ -9802,10 +9810,13 @@ void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	{
 		Ref<FileAccess> f = FileAccess::open(temporary_path, FileAccess::WRITE);
 		ERR_FAIL_COND_MSG(f.is_null(), "Can't write the pipeline cache: " + temporary_path);
-		if (f->store_buffer(cache_blob)) {
+		bool stored = f->store_buffer(cache_blob);
+		if (stored) {
 			f->flush();
-			write_ok = (f->get_error() == OK);
 		}
+		bool flush_ok = stored && (f->get_error() == OK);
+		f->close();
+		write_ok = flush_ok && (f->get_error() == OK);
 	}
 	if (write_ok) {
 		Ref<FileAccess> rf = FileAccess::open(temporary_path, FileAccess::READ);

@@ -20,7 +20,8 @@ one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkanin
   of its `main.gd`. `--case=fluorderiv` prints `FLUORDERIV CHECK PASS` when a shader that takes a derivative
   leaves no `FLUORESCENCE` behind from its neighbour-pixel runs; exits 1 on FAIL. `--case=helperdiscard` prints
   `HELPERDISCARD CHECK PASS` when `discard;` inside helper functions (void, nested, non-void, premultiplied-alpha,
-  short-circuit `&&`, struct return, `for` update, multi-declarator/ternary/fwidth) discards cleanly; exits 1 on FAIL.
+  short-circuit `&&`, struct return, `for` update, multi-declarator/ternary/fwidth, argument order/`inout` index
+  capture, and primary `fwidth` discard + alpha scissor) discards cleanly; exits 1 on FAIL.
 - `cuda_export`: `python3 -I misc/pathtracing_checks/cuda_export/cuda_check.py bin/godot.linuxbsd.editor.x86_64` runs
   Godot as its child, imports a storage buffer made with `BUFFER_CREATION_EXTERNAL_MEMORY_BIT` into CUDA through the
   driver's own `libcuda.so.1` (no CUDA toolkit), checks what Godot uploaded, writes through CUDA and has Godot read it

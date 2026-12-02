@@ -74,9 +74,10 @@ extends Node3D
 #   --case=slab      a thin slab (one quad, uniform int rt_slab_medium = 2, rt_slab_thickness_m 0.1) on the left and a box
 #                      of the same glass 0.1 m thick on the right, both turned 40 degrees before a checker wall: traced,
 #                      the two tint and shift the wall alike (--noshift: the slab's ray not shifted, rt_slab_shifts_ray).
-#   --case=helperdiscard eight quads before a blue background, discarding on their right halves inside helper functions
-#                      (void helper, nested helpers, non-void helpers, blend_premul_alpha + depth_draw_always, short-circuit &&,
-#                      struct return + chain return, for-update with continue, multi-declarator + ternary + fwidth): prints PASS/FAIL (exit 1).
+#   --case=helperdiscard ten quads before a blue background, discarding on their right halves inside helper functions
+#                      (void, nested, non-void, blend_premul_alpha + depth_draw_always, short-circuit &&, struct return,
+#                      for-update with continue, multi-declarator + ternary, arg eval order + inout index capture,
+#                      and primary fwidth discard + alpha scissor): prints PASS/FAIL (exit 1).
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
 var want := 60
@@ -784,19 +785,22 @@ func _ready():
 		"helperdiscard":
 			env.sky.sky_material.energy_multiplier = 0.02
 			sun.light_energy = 0.0
-			cam.position = Vector3(0, 0.95, 5.4)
+			cam.position = Vector3(0, 0.95, 5.8)
 			cam.look_at(Vector3(0, 0.95, 0))
 			var bg_sh := Shader.new()
 			bg_sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.0); EMISSION = vec3(0.0, 0.25, 0.95); }\n"
 			var bg_m := ShaderMaterial.new()
 			bg_m.shader = bg_sh
 			var bg_qm := QuadMesh.new()
-			bg_qm.size = Vector2(10.0, 6.0)
+			bg_qm.size = Vector2(12.0, 7.0)
 			var bg := MeshInstance3D.new()
 			bg.mesh = bg_qm
 			bg.position = Vector3(0, 0.95, -0.5)
 			bg.material_override = bg_m
 			add_child(bg)
+			# PT enforces GLSL 4.60 §6.1.1 left-to-right inout value capture (3), while embedded glslang
+			# (thirdparty/glslang/SPIRV/GlslangToSpv.cpp) defers EvqInOut load past later arguments (8).
+			var expect_ok3 := 8 if OS.get_cmdline_user_args().has("--raster") else 3
 			var shader_codes := [
 				# 0. void helper followed by statements overwriting EMISSION and ALPHA
 				"shader_type spatial;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
@@ -814,6 +818,10 @@ func _ready():
 				"shader_type spatial;\nfloat step_discard(vec2 uv, int idx) {\n\tif (idx > 0 && uv.x > 0.5) { discard; }\n\treturn 1.0;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tvec3 c = vec3(0.0);\n\tfor (int i = 0; i < 2; i++, step_discard(UV, i), c = vec3(0.95, 0.15, 0.05)) {\n\t\tif (i == 0) { continue; }\n\t}\n\tEMISSION = c;\n\tALPHA = 1.0;\n}\n",
 				# 7. multi-declarator + ternary ?: + fwidth derivative-dependent discard
 				"shader_type spatial;\nfloat keep_left(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn 1.0;\n}\nfloat drop_deriv(vec2 uv, float d) {\n\tif (uv.x > 0.5 && d >= 0.0) { discard; }\n\treturn 1.0;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tfloat d = length(fwidth(UV));\n\tfloat k = 0.0, w = (UV.x < 0.5) ? keep_left(UV) : drop_deriv(UV, d);\n\tEMISSION = vec3(0.95, 0.15, 0.05) * (w + k);\n\tALPHA = w;\n}\n",
+				# 8. argument evaluation order across discard-hoisted call + inout indexed/copy-in capture + member increment
+				"shader_type spatial;\nint inc_val(int x, inout int st) {\n\tst += 1;\n\treturn x;\n}\nint guarded_uv(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn 1;\n}\nint read_guarded(vec2 uv, int st) {\n\tif (uv.x > 0.5) { discard; }\n\treturn st;\n}\nint combine_vals(int a, int b) {\n\treturn (a == 1 && b == 1) ? 1 : 0;\n}\nvoid write_slot(inout int dst, int val) {\n\tdst = val;\n}\nint bump_and_guard(vec2 uv, inout int idx) {\n\tidx += 1;\n\tif (uv.x > 0.5) { discard; }\n\treturn 1;\n}\nvoid add_old(inout int dst, int delta) {\n\tdst += delta;\n}\nint bump_guard_val(inout int v, vec2 uv) {\n\tv = 7;\n\tif (uv.x > 0.5) { discard; }\n\treturn 1;\n}\nvoid record_val(inout int dst, int a, int b) {\n\tdst = a * 10 + b;\n}\nstruct Box {\n\tint values[2];\n};\nint guarded_zero(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn 0;\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tint st = 0;\n\tint ok1 = combine_vals(inc_val(guarded_uv(UV), st), read_guarded(UV, st));\n\tint arr[2];\n\tarr[0] = 0;\n\tarr[1] = 0;\n\tint idx = 0;\n\twrite_slot(arr[idx], bump_and_guard(UV, idx));\n\tint ok2 = (arr[0] == 1 && arr[1] == 0 && idx == 1) ? 1 : 0;\n\tint n = 2;\n\tadd_old(n, bump_guard_val(n, UV));\n\t" + ("int ok3 = (n == %d) ? 1 : 0;" % expect_ok3) + "\n\tBox bx;\n\tbx.values[0] = 4;\n\tbx.values[1] = 9;\n\tbx.values[guarded_zero(UV)]++;\n\t++bx.values[guarded_zero(UV)];\n\tint ok4 = (bx.values[0] == 6 && bx.values[1] == 9) ? 1 : 0;\n\tint st2 = 0;\n\tint rec = 0;\n\trecord_val(rec, inc_val(guarded_uv(UV), st2), st2);\n\tint ok5 = (rec == 11 && st2 == 1) ? 1 : 0;\n\tif (ok1 == 1 && ok2 == 1 && ok3 == 1 && ok4 == 1 && ok5 == 1) {\n\t\tEMISSION = vec3(0.95, 0.15, 0.05);\n\t} else {\n\t\tEMISSION = vec3(0.0, 0.95, 0.0);\n\t}\n\tALPHA = 1.0;\n}\n",
+				# 9. primary fwidth discard + scissor-only rejection + coplanar opaque quad test
+				"shader_type spatial;\nvoid deriv_discard(vec2 uv) {\n\tfloat fw = fwidth(uv.x);\n\tif (fw < 0.0001) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tderiv_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = (UV.x < 0.5 && fwidth(UV.x) > 0.0001) ? 0.8 : 0.2;\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n}\n",
 			]
 			for i in shader_codes.size():
 				var sh := Shader.new()
@@ -821,15 +829,38 @@ func _ready():
 				var m := ShaderMaterial.new()
 				m.shader = sh
 				var qm := QuadMesh.new()
-				qm.size = Vector2(1.1, 1.1)
+				qm.size = Vector2(1.05, 1.1)
 				var q := MeshInstance3D.new()
 				q.mesh = qm
-				var col := i % 4
-				var row := i / 4
-				q.position = Vector3(col * 1.4 - 2.1, 1.65 - row * 1.4, 0.0)
+				var col := i % 5
+				var row := i / 5
+				q.position = Vector3(col * 1.3 - 2.6, 1.65 - row * 1.4, 0.0)
 				q.material_override = m
 				add_child(q)
 				helperdiscard_quads.append(q.position)
+			var q9_pos: Vector3 = helperdiscard_quads[9]
+			var q9_coplanar_sh := Shader.new()
+			q9_coplanar_sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.0); EMISSION = vec3(0.0, 0.25, 0.95); }\n"
+			var q9_coplanar_m := ShaderMaterial.new()
+			q9_coplanar_m.shader = q9_coplanar_sh
+			var q9_coplanar_qm := QuadMesh.new()
+			q9_coplanar_qm.size = Vector2(0.525, 1.1)
+			var q9_coplanar := MeshInstance3D.new()
+			q9_coplanar.mesh = q9_coplanar_qm
+			q9_coplanar.position = q9_pos + Vector3(0.2625, 0.0, 0.0)
+			q9_coplanar.material_override = q9_coplanar_m
+			add_child(q9_coplanar)
+			var q9_green_sh := Shader.new()
+			q9_green_sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.0); EMISSION = vec3(0.0, 0.95, 0.0); }\n"
+			var q9_green_m := ShaderMaterial.new()
+			q9_green_m.shader = q9_green_sh
+			var q9_green_qm := QuadMesh.new()
+			q9_green_qm.size = Vector2(0.95, 1.0)
+			var q9_green := MeshInstance3D.new()
+			q9_green.mesh = q9_green_qm
+			q9_green.position = q9_pos + Vector3(0.0, 0.0, -0.05)
+			q9_green.material_override = q9_green_m
+			add_child(q9_green)
 			helperdiscard_cam = cam
 
 func _floor():

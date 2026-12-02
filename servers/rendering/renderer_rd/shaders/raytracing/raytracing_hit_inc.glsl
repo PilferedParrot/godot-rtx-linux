@@ -427,9 +427,11 @@ VertexAttributes fetch_vertex_attributes(in GeometryData geom, vec2 hit_attribs,
 
 	if ((fetch_flags & FETCH_UV) != 0u && geom.uv_byte_offset != OFFSET_NONE && geom.attribute_address != 0ul) {
 		vec2 uv0 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i0);
-		attrs.uv_edge1 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i1) - uv0;
-		attrs.uv_edge2 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i2) - uv0;
-		attrs.uv = uv0 + bary.y * attrs.uv_edge1 + bary.z * attrs.uv_edge2;
+		vec2 uv1 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i1);
+		vec2 uv2 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i2);
+		attrs.uv_edge1 = uv1 - uv0;
+		attrs.uv_edge2 = uv2 - uv0;
+		attrs.uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
 		attrs.has_uv = true;
 	}
 
