@@ -9324,19 +9324,6 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 	DirAccess::make_dir_recursive_absolute(pipeline_cache_file_path.get_base_dir());
 
-	// A save killed while it wrote leaves its temporary file (_save_pipeline_cache()); the cache itself is the previous one.
-	{
-		Ref<DirAccess> d = DirAccess::open(pipeline_cache_file_path.get_base_dir());
-		if (d.is_valid()) {
-			const String temporary_prefix = pipeline_cache_file_path.get_file() + ".";
-			for (const String &file : d->get_files()) {
-				if (file.begins_with(temporary_prefix) && file.ends_with(".tmp")) {
-					d->remove(file);
-				}
-			}
-		}
-	}
-
 	if (FileAccess::exists(pipeline_cache_file_path)) {
 		Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::READ);
 		const uint64_t file_size = f.is_valid() ? f->get_length() : 0;
@@ -9356,65 +9343,74 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
-	_THREAD_SAFE_METHOD_
+	// Reap or wait outside _thread_safe_ because _save_pipeline_cache() acquires _thread_safe_ to serialize.
+	for (;;) {
+		WorkerThreadPool::TaskID task_to_wait = WorkerThreadPool::INVALID_TASK_ID;
+		{
+			MutexLock lock(_thread_safe_);
+			if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
+				if (p_closing || WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
+					task_to_wait = pipeline_cache_save_task;
+					pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
+				} else {
+					// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
+					return;
+				}
+			}
+			if (task_to_wait == WorkerThreadPool::INVALID_TASK_ID) {
+				if (pipeline_cache_full) {
+					return;
+				}
+				size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
+				ERR_FAIL_COND(!new_pipelines_cache_size);
+				if (new_pipelines_cache_size > pipeline_cache_max_size) {
+					// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
+					pipeline_cache_full = true;
+					WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
+					return;
+				}
+				size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
 
-	{
-		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
-		if (still_saving) {
-			if (p_closing) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
-				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-			} else {
-				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
-				return;
+				bool must_save = false;
+				if (p_closing) {
+					must_save = difference > 0;
+				} else {
+					float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
+					must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
+				}
+
+				if (!must_save) {
+					return;
+				}
+				pipeline_cache_pending_size = new_pipelines_cache_size;
+				if (!p_closing) {
+					pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
+					return;
+				}
 			}
 		}
-	}
 
-	if (pipeline_cache_full) {
-		return;
-	}
-
-	{
-		size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-		ERR_FAIL_COND(!new_pipelines_cache_size);
-		if (new_pipelines_cache_size > pipeline_cache_max_size) {
-			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
-			pipeline_cache_full = true;
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
-			return;
+		if (task_to_wait != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(task_to_wait);
+			continue;
 		}
-		size_t difference = new_pipelines_cache_size - pipeline_cache_size;
-
-		bool must_save = false;
-
 		if (p_closing) {
-			must_save = difference > 0;
-		} else {
-			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
-			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
-		}
-
-		if (must_save) {
-			pipeline_cache_size = new_pipelines_cache_size;
-		} else {
+			_save_pipeline_cache(this);
 			return;
 		}
-	}
-
-	if (p_closing) {
-		_save_pipeline_cache(this);
-	} else {
-		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
 	}
 }
 
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
 
-	self->_thread_safe_.lock();
-	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
+	size_t pending_size = 0;
+	Vector<uint8_t> cache_blob;
+	{
+		MutexLock lock(self->_thread_safe_);
+		pending_size = self->pipeline_cache_pending_size;
+		cache_blob = self->driver->pipeline_cache_serialize();
+	}
 
 	if (cache_blob.is_empty()) {
 		return;
@@ -9422,22 +9418,37 @@ void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
 
 	// Written aside in the same folder, then renamed over the previous cache: a process killed while writing leaves that
-	// one whole instead of a truncated file the next launch rejects (every pipeline compiled again). One name per process:
-	// two instances of a project share the path. _load_pipeline_cache() removes what a killed write left.
+	// one whole instead of a truncated file the next launch rejects (every pipeline compiled again). Only advance the
+	// saved watermark after rename completes so a failed write/rename retries cleanly.
 	const String temporary_path = self->pipeline_cache_file_path + "." + itos(OS::get_singleton()->get_process_id()) + ".tmp";
+	bool write_ok = false;
 	{
 		Ref<FileAccess> f = FileAccess::open(temporary_path, FileAccess::WRITE);
 		ERR_FAIL_COND_MSG(f.is_null(), "Can't write the pipeline cache: " + temporary_path);
-		if (!f->store_buffer(cache_blob)) {
-			f.unref();
-			DirAccess::remove_absolute(temporary_path);
-			ERR_FAIL_MSG("Can't write the pipeline cache: " + temporary_path);
+		if (f->store_buffer(cache_blob)) {
+			f->flush();
+			write_ok = (f->get_error() == OK);
 		}
+	}
+	if (write_ok) {
+		Ref<FileAccess> rf = FileAccess::open(temporary_path, FileAccess::READ);
+		write_ok = rf.is_valid() && rf->get_length() == uint64_t(cache_blob.size());
+	}
+	if (!write_ok) {
+		DirAccess::remove_absolute(temporary_path);
+		ERR_FAIL_MSG("Can't write the pipeline cache: " + temporary_path);
 	}
 	if (DirAccess::rename_absolute(temporary_path, self->pipeline_cache_file_path) != OK) {
 		// The previous cache stays; the next save tries again.
 		DirAccess::remove_absolute(temporary_path);
 		WARN_PRINT_ONCE("Can't replace the pipeline cache: " + self->pipeline_cache_file_path);
+		return;
+	}
+	{
+		MutexLock lock(self->_thread_safe_);
+		if (pending_size > self->pipeline_cache_size) {
+			self->pipeline_cache_size = pending_size;
+		}
 	}
 }
 

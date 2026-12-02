@@ -1745,9 +1745,10 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 		if (multimesh->buffer_set) {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
 			// The read back is empty when it failed (device lost).
-			const uint64_t needed = uint64_t(multimesh->motion_vectors_current_offset + multimesh->instances) * multimesh->stride_cache * sizeof(float);
-			if (uint64_t(buffer.size()) >= needed) {
-				const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
+			const uint64_t offset_bytes = uint64_t(multimesh->motion_vectors_current_offset) * uint64_t(multimesh->stride_cache) * sizeof(float);
+			const uint64_t size_bytes = uint64_t(multimesh->instances) * uint64_t(multimesh->stride_cache) * sizeof(float);
+			if (offset_bytes <= UINT64_MAX - size_bytes && uint64_t(buffer.size()) >= offset_bytes + size_bytes) {
+				const uint8_t *r = buffer.ptr() + offset_bytes;
 				const float *data = reinterpret_cast<const float *>(r);
 				_multimesh_re_create_aabb(multimesh, data, multimesh->instances);
 			} else {
@@ -2237,20 +2238,24 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 	if (multimesh->buffer.is_null()) {
 		return Vector<float>();
 	} else {
+		const uint64_t count = uint64_t(multimesh->instances) * uint64_t(multimesh->stride_cache);
+		ERR_FAIL_COND_V(count > uint64_t(INT_MAX) / sizeof(float), Vector<float>());
+		const uint64_t size_bytes = count * sizeof(float);
+		const uint64_t offset_bytes = uint64_t(multimesh->motion_vectors_current_offset) * uint64_t(multimesh->stride_cache) * sizeof(float);
 		Vector<float> ret;
-		ret.resize(multimesh->instances * multimesh->stride_cache);
+		ret.resize(int(count));
 		float *w = ret.ptrw();
 
 		if (multimesh->data_cache.size()) {
-			const uint8_t *r = (uint8_t *)multimesh->data_cache.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
-			memcpy(w, r, ret.size() * sizeof(float));
+			ERR_FAIL_COND_V_MSG(offset_bytes > UINT64_MAX - size_bytes || uint64_t(multimesh->data_cache.size()) * sizeof(float) < offset_bytes + size_bytes, Vector<float>(), "MultiMesh data cache read back failed.");
+			const uint8_t *r = (const uint8_t *)multimesh->data_cache.ptr() + offset_bytes;
+			memcpy(w, r, size_bytes);
 		} else {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
 			// The read back is empty when it failed (device lost).
-			const uint64_t offset = uint64_t(multimesh->motion_vectors_current_offset) * multimesh->stride_cache * sizeof(float);
-			ERR_FAIL_COND_V_MSG(uint64_t(buffer.size()) < offset + uint64_t(ret.size()) * sizeof(float), Vector<float>(), "MultiMesh buffer read back failed.");
-			const uint8_t *r = buffer.ptr() + offset;
-			memcpy(w, r, ret.size() * sizeof(float));
+			ERR_FAIL_COND_V_MSG(offset_bytes > UINT64_MAX - size_bytes || uint64_t(buffer.size()) < offset_bytes + size_bytes, Vector<float>(), "MultiMesh buffer read back failed.");
+			const uint8_t *r = buffer.ptr() + offset_bytes;
+			memcpy(w, r, size_bytes);
 		}
 		return ret;
 	}

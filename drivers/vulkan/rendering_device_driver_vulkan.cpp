@@ -4188,6 +4188,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
 	shader_info.name = p_shader_container->shader_name.get_data();
+	shader_info.unique_id = rt_next_shader_id.increment();
 
 	for (uint32_t i = 0; i < SHADER_STAGE_MAX; i++) {
 		if (shader_refl.push_constant_stages.has_flag((ShaderStage)(1 << i))) {
@@ -6622,7 +6623,8 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 			return sub;
 		}
 		const PipelineShader &shader = p_shaders[p_index];
-		sub.shader_id = shader.shader.id;
+		const ShaderInfo *info = (const ShaderInfo *)shader.shader.id;
+		sub.shader_id = info ? info->unique_id : 0;
 		sub.specialization_constants.resize(shader.specialization_constants.size());
 		for (uint32_t i = 0; i < shader.specialization_constants.size(); i++) {
 			sub.specialization_constants.write[i] = shader.specialization_constants[i];
@@ -6630,11 +6632,13 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 		return sub;
 	};
 
+	const ShaderInfo *layout_info = (const ShaderInfo *)p_layout_defining_shader.id;
 	RTHitGroupLibraryKey key;
 	key.closest_hit = _sub(p_hit_group.closest_hit_shader_index);
 	key.any_hit = _sub(p_hit_group.any_hit_shader_index);
 	key.intersection = _sub(p_hit_group.intersection_shader_index);
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	key.layout_shader_id = layout_info ? layout_info->unique_id : 0;
 
 	{
 		MutexLock lock(rt_hit_group_library_cache_mutex);
@@ -6660,14 +6664,20 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	lib_hit_group.intersection_shader_index = _remap(p_hit_group.intersection_shader_index);
 
 	// A library without stages breaks VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999.
-	// For an empty (null) hit group, carry the pipeline's first closest-hit stage without
-	// referencing it: the group stays all VK_SHADER_UNUSED_KHR, so its handle is still a no-op.
+	// For an empty (null) hit group, carry the pipeline's first closest-hit stage (or first stage
+	// if the pipeline has none) without referencing it: all handles in the group stay VK_SHADER_UNUSED_KHR.
 	if (lib_shaders.is_empty()) {
 		for (uint32_t i = 0; i < p_shaders.size(); i++) {
 			if (p_shaders[i].shader_stage == SHADER_STAGE_CLOSEST_HIT) {
 				lib_shaders.push_back(p_shaders[i]);
 				break;
 			}
+		}
+		if (lib_shaders.is_empty() && p_shaders.size() > 0) {
+			lib_shaders.push_back(p_shaders[0]);
+		}
+		if (lib_shaders.is_empty()) {
+			return RaytracingPipelineID();
 		}
 	}
 
@@ -6749,7 +6759,8 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 	auto _sub = [&](uint32_t p_index) -> RTHitGroupLibraryKey::Sub {
 		RTHitGroupLibraryKey::Sub sub;
 		const PipelineShader &shader = p_shaders[p_index];
-		sub.shader_id = shader.shader.id;
+		const ShaderInfo *info = (const ShaderInfo *)shader.shader.id;
+		sub.shader_id = info ? info->unique_id : 0;
 		sub.specialization_constants.resize(shader.specialization_constants.size());
 		for (uint32_t i = 0; i < shader.specialization_constants.size(); i++) {
 			sub.specialization_constants.write[i] = shader.specialization_constants[i];
@@ -6757,12 +6768,14 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 		return sub;
 	};
 	// The key's three parts are raygen, miss and nothing here; the cache is apart from the hit groups'.
+	const ShaderInfo *layout_info = (const ShaderInfo *)p_layout_defining_shader.id;
 	RTHitGroupLibraryKey key;
 	key.closest_hit = _sub(p_raygen_shader_indices[0]);
 	if (p_miss_shader_indices.size()) {
 		key.any_hit = _sub(p_miss_shader_indices[0]);
 	}
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	key.layout_shader_id = layout_info ? layout_info->unique_id : 0;
 	{
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *cached = rt_general_library_cache.getptr(key);
@@ -6785,6 +6798,10 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 
 bool RenderingDeviceDriverVulkan::raytracing_hit_group_prepare(VectorView<PipelineShader> p_shaders, const HitGroup &p_hit_group, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
+	if (p_hit_group.closest_hit_shader_index == UINT32_MAX && p_hit_group.any_hit_shader_index == UINT32_MAX &&
+			p_hit_group.intersection_shader_index == UINT32_MAX && p_shaders.size() == 0) {
+		return true;
+	}
 	return bool(_rt_get_or_build_hit_group_library(p_shaders, p_hit_group, p_max_trace_recursion_depth, p_layout_defining_shader));
 #else
 	return false;
