@@ -77,10 +77,7 @@ makepkg's strip step breaking the signatures in his Arch package, and turned it 
 310.9.16 back unchanged, which is no promise for another strip or another release: compare the SHA-256 of the files in
 your package with the two pinned in `misc/utility/ngx_sdk.py`.
 
-Note for anyone changing the tracer's shaders: SCons does not see that `shaders/environment/volumetric_fog_process.glsl`
-includes the ray tracing hit include (through `volumetric_fog_ray_query_inc.glsl`). After changing anything under
-`shaders/raytracing/`, delete `servers/rendering/renderer_rd/shaders/environment/volumetric_fog_process.glsl.gen.h`
-before building.
+`shaders/raytracing/` include dependencies in `shaders/effects/SCsub` and `shaders/environment/SCsub` are tracked by SCons.
 
 ## 4. Run: a traced, DLSS-upscaled, ray-reconstructed window
 
@@ -231,6 +228,7 @@ In a custom spatial shader (declare the uniform; the tracer reads it):
 | `render_mode rt_closed_shadow` | Shadow rays from this surface cull back faces (a closed mesh does not shadow itself from inside). |
 | `render_mode rt_shadow_hull` | The surface casts its shadow in the shadow-hull lane, for a simple hull standing in for a detailed caster (see the lanes settings). |
 | `dFdx`, `dFdy`, `fwidth`, `IN_SHADOW_PASS` | Work in traced custom shaders: real screen-space derivatives on primary hits at every sample of a pixel, stand-ins elsewhere; `IN_SHADOW_PASS` is false. |
+| `discard;` in custom shaders and helper functions | Unwinds through nested/non-void helpers and sets `alpha = 0.0`; `any_hit` ignores the intersection directly. |
 
 Also in the tracer with no setting: array uniforms, `source_color` defaults decoded from sRGB as the rasterizer does,
 each merged MultiMesh instance's own `MODEL_MATRIX`, `vertex()` re-run from the rest position on captured geometry,
@@ -288,12 +286,14 @@ first written as.
 | The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |
 | Storage buffers shared with CUDA | Kees Tucker | 48da6ebd79 |
 | The normal-roughness buffer from primary hits; the orthogonal-camera DLSS constant | ours, after bailaiOWO (`bailaiOWO/rtx-godot` f1df9c1d88, e4a6c46ac6) | 1b0665e999, 7f8395cd76 |
-| Custom hit shaders: derivatives, `IN_SHADOW_PASS`, array uniforms, `source_color`, `rt_closed_shadow`, lanes and shadow hulls, per-instance opacity in shadow rays | ours | (0002), (0006), (0014), (0016), (0018), (0019), (0030), (0032) |
+| Custom hit shaders: derivatives, `IN_SHADOW_PASS`, array uniforms, `source_color`, `rt_closed_shadow`, lanes and shadow hulls, per-instance opacity in shadow rays, `discard;` unwinding through helper functions | ours | (0002), (0006), (0014), (0016), (0018), (0019), (0030), (0032), `ShaderCompiler` `discard_flag` |
 | MultiMeshes: per-instance `MODEL_MATRIX`, compressed meshes merged, merged when settled, expired entries swept | ours | (0003), (0008), (0010), (0035) |
 | Hit groups compiled in parallel; worker texture uploads in pieces; motion from the transform last traced | ours | (0036), (0037), (0039) |
 | Memory by kind and the diagnostics in section 6 | ours | (0007), (0009), (0017), (0034) |
 | A plain-colour background seen by traced rays | ours | fe05850f45 |
 | Textures at the render pixel's ray cone; path regularization; a rough bounce reflects at most what reaches it | ours | ca0caf1c6a, 7c9552a104, dcb3e97c66 |
+| Empty hit-group library unreferenced stage, Vulkan 1.2 feature-chain dedup, cached RT library cleanup, driver callback barrier, storage image format match, coherent `rt_depth_image`, sky detail through DLSS-RR | `MarcelineVPQ` (`MarcelineVPQ/godot`); ours (general library cleanup, ortho sky MV guard) | cherry-picks from `MarcelineVPQ/godot` |
+| `SCsub` RT include tracking, BRDF sampling NaN clamp, `material_free()` mutex unlink, atomic pipeline cache save, instance uniform clear, MultiMesh readback bounds check | `Wagnard` (`Wagnard/godot`) | cherry-picks from `Wagnard/godot` |
 
 `git log --format='%h %an %s' 1dd330f7a..` lists them all.
 
@@ -335,4 +335,6 @@ This branch is MIT, as Godot. It holds no part of NVIDIA's DLSS SDK (section 2).
 - GitHub `cb8010d6`, NVIDIA-RTX/godot pull requests 17 and 18 (MIT): DLSS field of view and camera basis.
 - bailaiOWO, `github.com/bailaiOWO/rtx-godot` (MIT): the normal-roughness buffer from primary hits and the
   orthogonal-camera constant, which ours adapts.
+- MarcelineVPQ, `github.com/MarcelineVPQ/godot` (MIT): Vulkan RT library/sync/image-format fixes and sky detail through DLSS-RR.
+- Wagnard, `github.com/Wagnard/godot` (MIT): shader `SCsub` dependency tracking, BRDF NaN guards, pipeline cache atomic save, and storage fixes.
 - NVIDIA's DLSS SDK is fetched by each builder from `github.com/NVIDIA/DLSS` under NVIDIA's RTX SDK licence.
