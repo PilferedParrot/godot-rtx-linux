@@ -61,6 +61,7 @@ public:
 
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> *uniforms = nullptr;
 		String discard_replacement;
+		String discard_flag;
 	};
 
 	struct GeneratedCode {
@@ -131,6 +132,11 @@ private:
 	HashSet<StringName> used_rmode_defines;
 	HashSet<StringName> internal_functions;
 	HashSet<StringName> fragment_varyings;
+	HashSet<StringName> discard_functions;
+	int discard_tmp_counter = 0;
+
+	bool _node_matches_discard(const ShaderLanguage::Node *p_node, bool p_check_calls) const;
+	String _discard_return_code(const ShaderLanguage::FunctionNode *p_func) const;
 
 	DefaultIdentifierActions actions;
 

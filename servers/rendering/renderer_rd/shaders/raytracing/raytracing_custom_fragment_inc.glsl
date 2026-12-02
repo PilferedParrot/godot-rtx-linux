@@ -142,6 +142,10 @@ rt_scene_depth = payload_peel_scene_depth(payload);
 // Fragment outputs are globals, reset per invocation.
 light_vertex = vertex;
 
-// A call so that `discard` (rewritten to `return`) only exits the fragment code.
+// A call so that `discard` (rewritten to `rt_discarded = true; return ...`) exits helper functions and fragment code.
+rt_discarded = false;
 rt_run_fragment_shader();
+if (rt_discarded) {
+	alpha = 0.0;
+}
 } // derivative passes

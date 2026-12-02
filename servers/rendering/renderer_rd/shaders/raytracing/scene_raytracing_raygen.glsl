@@ -948,6 +948,10 @@ void main() {
 
 #include "raytracing_custom_fragment_inc.glsl"
 
+	if (rt_discarded) {
+		ignoreIntersectionEXT;
+	}
+
 	hit_alpha = alpha;
 	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
 	scissor_threshold = alpha_scissor_threshold;

@@ -617,7 +617,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.usage_flag_pointers["ALPHA_SCISSOR_THRESHOLD"] = &detected_alpha_clip;
 	actions.usage_flag_pointers["ALPHA_HASH_SCALE"] = &detected_alpha_clip;
 	actions.usage_flag_pointers["DISCARD"] = &detected_alpha_clip;
-	actions.discard_replacement = "{ alpha = 0.0; return; }";
+	actions.discard_flag = "rt_discarded";
+	actions.discard_replacement = "alpha = 0.0;";
 
 	// Blend transparents need the per-HG any-hit for exact peel/accumulation.
 	bool detected_alpha = false;
@@ -1363,11 +1364,11 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 					"}\n";
 		}
 
-		// `alpha`/`return` here are ShaderCompiler::IdentifierActions::discard_replacement
-		// (see below): glslang only permits `discard` in EShLangFragment, so it's a hard
-		// parse error in every RT stage. rt_run_fragment_shader() is a real function (see
-		// raytracing_custom_globals_inc.glsl), so `return` only exits the material shading;
-		// the any-hit shader already turns the resulting zero alpha into ignoreIntersectionEXT.
+		// `rt_discarded` / `alpha` here come from ShaderCompiler::IdentifierActions (`discard_flag` /
+		// `discard_replacement`): glslang only permits `discard` in EShLangFragment, so it's a hard
+		// parse error in every RT stage. `rt_discarded` lets helper functions unwind through all callers
+		// back out of rt_run_fragment_shader() without allowing later statements to overwrite `alpha`,
+		// and the any-hit shader turns `rt_discarded` directly into ignoreIntersectionEXT.
 		String fragment_function = "void rt_run_fragment_shader() {\n" + fragment_code + "\n}\n";
 
 		{
