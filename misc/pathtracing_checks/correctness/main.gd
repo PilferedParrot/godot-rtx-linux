@@ -801,7 +801,7 @@ func _ready():
 				# 1. void helper followed by statements overwriting EMISSION and ALPHA
 				"shader_type spatial;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
 				# 2. nested helpers (outer -> inner -> discard)
-				"shader_type spatial;\nvoid inner_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid outer_discard(vec2 uv) {\n\tinner_discard(uv);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\touter_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n}\n",
+				"shader_type spatial;\nvoid inner_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid outer_discard(vec2 uv, inout vec3 out_col) {\n\tinner_discard(uv);\n\tout_col = vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tvec3 c = vec3(0.0);\n\touter_discard(UV, c);\n\tEMISSION = c;\n\tALPHA = 1.0;\n}\n",
 				# 3. non-void helpers + conditional discard expression
 				"shader_type spatial;\nbool keep_or_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn true;\n}\nvec3 color_or_discard(vec2 uv) {\n\tif (!keep_or_discard(uv)) { return vec3(0.0); }\n\treturn vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tif (keep_or_discard(UV)) {\n\t\tEMISSION = color_or_discard(UV);\n\t}\n}\n",
 				# 4. blend_premul_alpha + depth_draw_always calling discard in a helper
