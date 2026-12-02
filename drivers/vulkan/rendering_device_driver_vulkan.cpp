@@ -6775,6 +6775,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_general_
 		MutexLock lock(rt_hit_group_library_cache_mutex);
 		RaytracingPipelineID *existing = rt_general_library_cache.getptr(key);
 		if (existing) {
+			raytracing_pipeline_free(lib);
 			return *existing;
 		}
 		rt_general_library_cache[key] = lib;
@@ -7861,6 +7862,9 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 
 	// The pipelines linked from these libraries were freed with the rendering device.
 	for (const KeyValue<RTHitGroupLibraryKey, RaytracingPipelineID> &E : rt_hit_group_library_cache) {
+		raytracing_pipeline_free(E.value);
+	}
+	for (const KeyValue<RTHitGroupLibraryKey, RaytracingPipelineID> &E : rt_general_library_cache) {
 		raytracing_pipeline_free(E.value);
 	}
 
