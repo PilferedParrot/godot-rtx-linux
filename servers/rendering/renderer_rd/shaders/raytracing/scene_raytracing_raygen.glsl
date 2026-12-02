@@ -172,38 +172,17 @@ void main() {
 			vec3 radiance_pre = ps.radiance;
 			uint flags_entry = ps.packed_bounces_flags;
 			ps.hit_t = -1.0; // A miss must not retain the previous segment's hit distance.
-			ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
 			path_pack(payload, ps);
 			float t_far = (bounce == 0u) ? composite_t_max : 10000.0;
-			PathState ps_entry = ps;
-			float opaque_tmin = 0.001;
-			for (uint discard_pass = 0u; discard_pass < 8u; discard_pass++) {
 #ifdef USE_SER
-				hitObjectNV hitObject;
-				hitObjectTraceRayNV(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, opaque_tmin, ray_dir, t_far, 0);
-				reorderThreadNV(hitObject);
-				hitObjectExecuteShaderNV(hitObject, 0);
+			hitObjectNV hitObject;
+			hitObjectTraceRayNV(hitObject, tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+			reorderThreadNV(hitObject);
+			hitObjectExecuteShaderNV(hitObject, 0);
 #else
-				traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, opaque_tmin, ray_dir, t_far, 0);
+			traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), RT_PATH_RAY_MASK(flags_entry), 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
 #endif
-				ps = path_unpack(payload);
-				if ((ps.packed_bounces_flags & PEEL_HAS_CONTINUATION_FLAG) == 0u) {
-					break;
-				}
-				ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
-				float next_tmin = uintBitsToFloat(floatBitsToUint(ps.hit_t) + 1u);
-				if (discard_pass == 7u || next_tmin >= t_far) {
-					ps = ps_entry;
-					path_pack(payload, ps);
-					traceRayEXT(tlas, RT_PATH_RAY_FLAGS(bounce), 0u, 0, 0, 0, ray_origin, 0.001, ray_dir, max(t_far, 0.002), 0);
-					ps = path_unpack(payload);
-					break;
-				}
-				opaque_tmin = next_tmin;
-				ps = ps_entry;
-				path_pack(payload, ps);
-			}
-			ps.packed_bounces_flags &= ~PEEL_HAS_CONTINUATION_FLAG;
+			ps = path_unpack(payload);
 			bool opaque_terminated = is_path_terminated(ps.packed_bounces_flags);
 
 			// Transparency over this segment is bounded closest-hit peeling.
@@ -254,12 +233,10 @@ void main() {
 														: RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT;
 				uint layer_cap = min(uint(get_rt_param(layer_param)), 64u);
 				float peel_tmin = 0.001;
-				bool peel_first_layer = true;
-				uint peel_discard_skips = 0u;
 				for (uint l = 0u; l < layer_cap && T_total > (1.0 / 256.0) && peel_tmin < seg_end; l++) {
 					ps.hit_t = -1.0;
 					ps.packed_bounces_flags = flags_entry | PEEL_RAY_FLAG;
-					if (peel_first_layer) {
+					if (l == 0u) {
 						ps.packed_bounces_flags |= PEEL_FIRST_LAYER_FLAG;
 					}
 					ps.rng_state = continuation_rng;
@@ -272,16 +249,6 @@ void main() {
 					if (ps.hit_t < 0.0) {
 						break;
 					}
-					if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
-						ps.radiance = radiance_before_layer;
-						peel_tmin = uintBitsToFloat(floatBitsToUint(ps.hit_t) + 1u);
-						if (peel_discard_skips < 8u) {
-							peel_discard_skips++;
-							l--;
-						}
-						continue;
-					}
-					peel_first_layer = false;
 					continuation_rng = ps.rng_state;
 					float layer_weight = 1.0;
 					if (range_limited && indirect_fade > 0.0) {
@@ -684,6 +651,8 @@ vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 // ============================================================================
 void main() {
 	HitData h = compute_hit_data();
+	write_primary_hit_depth(h.hit_pos);
+	write_primary_hit_velocity(h.hit_pos);
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
@@ -696,7 +665,7 @@ void main() {
 	vec3 rt_bitangent = h.bitangent;
 	bool rt_front_face = h.is_front_face;
 
-	// Screen-space derivatives for fragment code that takes them, on the first layer of primary rays, for every
+	// Screen-space derivatives for fragment code that takes them, on primary rays, for every
 	// sample (all samples of a pixel share its primary ray, so its footprint; before 0032 only sample 0 had them and
 	// the rest read the finest mip, which at several samples per pixel left single bright texels in the average).
 	// Bounces integrate over far wider footprints; their textures stay at the finest mip.
@@ -709,7 +678,7 @@ void main() {
 	vec2 rt_duv2dx = vec2(0.0);
 	vec2 rt_duv2dy = vec2(0.0);
 #ifdef RT_USES_DERIVATIVES
-	if (get_total_bounces(payload.packed_bounces_flags) == 0u && (payload.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
+	if (rt_ray_is_primary(payload.packed_bounces_flags)) {
 		GeometryData rt_diff_geom = geometries[rt_geometry_idx];
 		vec3 rt_dbx, rt_dby;
 		if (rt_primary_hit_differentials(rt_diff_geom, attribs, rt_hit_pos, rt_dpdx, rt_dpdy, rt_dbx, rt_dby)) {
@@ -728,20 +697,7 @@ void main() {
 #include "raytracing_custom_fragment_inc.glsl"
 #undef RT_HIT_DIFFERENTIALS
 
-	if (rt_discarded) {
-		PathState ps = path_unpack(payload);
-		ps.hit_t = gl_HitTEXT;
-		if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u) {
-			ps.packed_bounces_flags = set_peel_alpha(ps.packed_bounces_flags, 0.0);
-			ps.packed_bounces_flags &= ~(PEEL_RAY_FLAG | PEEL_DEPTH_BARRIER_HIT_FLAG | PEEL_HAS_CONTINUATION_FLAG);
-		} else {
-			ps.packed_bounces_flags |= PEEL_HAS_CONTINUATION_FLAG;
-		}
-		path_pack(payload, ps);
-		return;
-	}
-	write_primary_hit_depth(h.hit_pos);
-	write_primary_hit_velocity(h.hit_pos);
+	// Any-hit evaluates coverage (discard, alpha scissor, primary differentials) for every custom alpha-clip shader, so its acceptance is authoritative here.
 
 	// Build MaterialResult from fragment outputs.
 	MaterialResult m;
@@ -790,8 +746,6 @@ void main() {
 	shade_and_bounce(h, m);
 #else
 	// HG0: StandardMaterial3D evaluation.
-	write_primary_hit_depth(h.hit_pos);
-	write_primary_hit_velocity(h.hit_pos);
 	MaterialData mat = rt_entry_material(h.geometry_idx);
 	MaterialUV muv = material_uv_from_world(mat, geometries[h.geometry_idx], h.uv, h.hit_pos, h.geometry_normal);
 	// Texture footprint of the camera ray (0032): the neighbour pixels' rays met on the hit triangle's plane (ray
@@ -1013,7 +967,31 @@ void main() {
 		rt_color = fetch_color(geom, i0, i1, i2, bary);
 	}
 
+#define RT_HIT_DIFFERENTIALS
+	int rt_first_pass = 2;
+	vec3 rt_dpdx = vec3(0.0);
+	vec3 rt_dpdy = vec3(0.0);
+	vec2 rt_duvdx = vec2(0.0);
+	vec2 rt_duvdy = vec2(0.0);
+	vec2 rt_duv2dx = vec2(0.0);
+	vec2 rt_duv2dy = vec2(0.0);
+#ifdef RT_USES_DERIVATIVES
+	if (rt_ray_is_primary(payload.packed_bounces_flags)) {
+		vec3 rt_dbx, rt_dby;
+		if (rt_primary_hit_differentials(geom, attribs, rt_hit_pos, rt_dpdx, rt_dpdy, rt_dbx, rt_dby)) {
+			uint rt_i0, rt_i1, rt_i2;
+			get_triangle_indices(geom, rt_i0, rt_i1, rt_i2);
+			rt_duvdx = fetch_uv(geom, rt_i0, rt_i1, rt_i2, rt_dbx);
+			rt_duvdy = fetch_uv(geom, rt_i0, rt_i1, rt_i2, rt_dby);
+			rt_duv2dx = fetch_uv2(geom, rt_i0, rt_i1, rt_i2, rt_dbx);
+			rt_duv2dy = fetch_uv2(geom, rt_i0, rt_i1, rt_i2, rt_dby);
+			rt_first_pass = 0;
+		}
+	}
+#endif
+
 #include "raytracing_custom_fragment_inc.glsl"
+#undef RT_HIT_DIFFERENTIALS
 
 	if (rt_discarded) {
 		ignoreIntersectionEXT;

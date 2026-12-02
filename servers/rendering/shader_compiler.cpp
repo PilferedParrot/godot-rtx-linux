@@ -664,14 +664,61 @@ void ShaderCompiler::_lower_lvalue_indices(const SL::Node *p_node, int p_level, 
 		} break;
 		case SL::Node::NODE_TYPE_MEMBER: {
 			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
-			_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-			_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			if (_node_matches_discard(mnode->index_expression, true)) {
+				_hoist_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+			} else {
+				_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+			}
 		} break;
 		case SL::Node::NODE_TYPE_OPERATOR: {
 			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
 			if (onode->op == SL::OP_INDEX && onode->arguments.size() == 2) {
-				_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-				_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				if (_node_matches_discard(onode->arguments[1], true)) {
+					_hoist_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				} else {
+					_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				}
+			}
+		} break;
+		default:
+			break;
+	}
+}
+
+void ShaderCompiler::_hoist_lvalue_indices(const SL::Node *p_node, int p_level, const SL::BlockNode *p_block, String &r_preamble, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning) {
+	if (!p_node) {
+		return;
+	}
+	switch (p_node->type) {
+		case SL::Node::NODE_TYPE_ARRAY: {
+			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
+			if (anode->index_expression) {
+				if (_node_matches_discard(anode->index_expression, true)) {
+					_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
+				_hoist_expr_temp(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+			}
+		} break;
+		case SL::Node::NODE_TYPE_MEMBER: {
+			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
+			_hoist_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+			if (mnode->index_expression) {
+				if (_node_matches_discard(mnode->index_expression, true)) {
+					_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
+				_hoist_expr_temp(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+			}
+		} break;
+		case SL::Node::NODE_TYPE_OPERATOR: {
+			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
+			if (onode->op == SL::OP_INDEX && onode->arguments.size() == 2) {
+				_hoist_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+				if (_node_matches_discard(onode->arguments[1], true)) {
+					_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
+				_hoist_expr_temp(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
 			}
 		} break;
 		default:
@@ -737,8 +784,18 @@ void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, co
 				case SL::OP_ASSIGN_BIT_AND:
 				case SL::OP_ASSIGN_BIT_OR:
 				case SL::OP_ASSIGN_BIT_XOR: {
-					_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-					_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+					if (_node_matches_discard(onode->arguments[1], true)) {
+						_hoist_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+						_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+					} else {
+						_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+					}
+				} break;
+				case SL::OP_INCREMENT:
+				case SL::OP_DECREMENT:
+				case SL::OP_POST_INCREMENT:
+				case SL::OP_POST_DECREMENT: {
+					_lower_lvalue_indices(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
 				} break;
 				case SL::OP_CALL:
 				case SL::OP_CONSTRUCT:
@@ -753,58 +810,115 @@ void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, co
 						}
 					}
 					const bool is_tex_func = (onode->op == SL::OP_CALL && is_internal_func && texture_functions.has(vnode->name));
+					auto param_qualifier = [&](int p_arg_index, bool &r_is_out, bool &r_is_inout) {
+						r_is_out = false;
+						r_is_inout = false;
+						if (onode->op != SL::OP_CALL) {
+							return;
+						}
+						if (is_internal_func) {
+							r_is_out = (vnode->name != "ldexp") && SL::is_builtin_func_out_parameter(vnode->name, p_arg_index);
+						} else if (callee_func != nullptr && p_arg_index >= 0 && p_arg_index < callee_func->arguments.size()) {
+							const SL::ArgumentQualifier q = callee_func->arguments[p_arg_index].qualifier;
+							r_is_out = (q == SL::ARGUMENT_QUALIFIER_OUT);
+							r_is_inout = (q == SL::ARGUMENT_QUALIFIER_INOUT);
+						}
+					};
 					int last_d = -1;
 					for (int i = 1; i < onode->arguments.size(); i++) {
 						if (_node_matches_discard(onode->arguments[i], true)) {
 							last_d = i;
 						}
 					}
+					Vector<Pair<String, String>> copybacks;
+					auto capture_out_arg = [&](const SL::Node *p_arg, bool p_copy_in) {
+						_hoist_lvalue_indices(p_arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+						String lval_code = _dump_node_code(p_arg, p_level, r_gen_code, p_actions, p_default_actions, true);
+						String tmp = "_rt_dt" + itos(discard_tmp_counter++);
+						r_preamble += _mktab(p_level) + _temp_decl_code(tmp, p_arg->get_datatype(), StringName(p_arg->get_datatype_name()), _node_array_size(p_arg, p_block), SL::PRECISION_DEFAULT, p_copy_in ? lval_code : String());
+						discard_expr_overrides[p_arg] = tmp;
+						copybacks.push_back({ lval_code, tmp });
+					};
 					for (int i = 1; i <= last_d; i++) {
 						const SL::Node *arg = onode->arguments[i];
-						bool is_out_qualifier = false;
-						if (onode->op == SL::OP_CALL) {
-							if (is_internal_func) {
-								is_out_qualifier = SL::is_builtin_func_out_parameter(vnode->name, i - 1);
-							} else if (callee_func != nullptr && (i - 1) < callee_func->arguments.size()) {
-								const SL::ArgumentQualifier q = callee_func->arguments[i - 1].qualifier;
-								is_out_qualifier = (q == SL::ARGUMENT_QUALIFIER_OUT || q == SL::ARGUMENT_QUALIFIER_INOUT);
-							}
-						}
-						if (_node_matches_discard(arg, true)) {
-							if (is_out_qualifier) {
+						bool is_out = false;
+						bool is_inout = false;
+						param_qualifier(i - 1, is_out, is_inout);
+						if (is_inout) {
+							if (i < last_d || !copybacks.is_empty()) {
+								capture_out_arg(arg, true);
+							} else if (_node_matches_discard(arg, true)) {
 								_lower_lvalue_indices(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
-							} else {
+							}
+						} else if (is_out) {
+							if (!copybacks.is_empty()) {
+								capture_out_arg(arg, false);
+							} else if (i < last_d) {
+								_hoist_lvalue_indices(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+							} else if (_node_matches_discard(arg, true)) {
+								_lower_lvalue_indices(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+							}
+						} else {
+							if (_node_matches_discard(arg, true)) {
 								_lower_discard_expr(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
 							}
-						} else if (i < last_d && !is_out_qualifier && !(is_tex_func && i == 1)) {
-							_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+							if ((i < last_d || !copybacks.is_empty()) && !(is_tex_func && i == 1)) {
+								_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+							}
 						}
 					}
-					if (onode->op == SL::OP_CALL && !is_internal_func && discard_functions.has(vnode->name)) {
+					if (!copybacks.is_empty()) {
+						for (int i = last_d + 1; i < onode->arguments.size(); i++) {
+							const SL::Node *arg = onode->arguments[i];
+							bool is_out = false;
+							bool is_inout = false;
+							param_qualifier(i - 1, is_out, is_inout);
+							if (is_inout) {
+								capture_out_arg(arg, true);
+							} else if (is_out) {
+								capture_out_arg(arg, false);
+							} else if (!(is_tex_func && i == 1)) {
+								_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+							}
+						}
+					}
+					const bool is_discard_callee = (onode->op == SL::OP_CALL && !is_internal_func && discard_functions.has(vnode->name));
+					if (is_discard_callee || !copybacks.is_empty()) {
 						String call_code = _dump_node_code(onode, p_level, r_gen_code, p_actions, p_default_actions, p_assigning, true);
 						SL::DataType dt = onode->get_datatype();
 						if (dt == SL::TYPE_VOID) {
 							r_preamble += _mktab(p_level) + call_code + ";\n";
-							r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							if (is_discard_callee) {
+								r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							}
 							discard_expr_overrides[onode] = String();
 						} else {
 							String tmp = "_rt_dt" + itos(discard_tmp_counter++);
 							r_preamble += _mktab(p_level) + _temp_decl_code(tmp, dt, StringName(onode->get_datatype_name()), onode->return_array_size, onode->return_precision_cache, call_code);
-							r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							if (is_discard_callee) {
+								r_preamble += _mktab(p_level) + "if (" + p_actions.discard_flag + ") { " + _discard_return_code(function) + " }\n";
+							}
 							discard_expr_overrides[onode] = tmp;
+						}
+						for (const Pair<String, String> &cb : copybacks) {
+							r_preamble += _mktab(p_level) + cb.first + " = " + cb.second + ";\n";
 						}
 					}
 				} break;
 				case SL::OP_INDEX: {
 					if (onode->arguments.size() == 2) {
+						bool idx_d = _node_matches_discard(onode->arguments[1], true);
 						if (_node_matches_discard(onode->arguments[0], true)) {
 							_lower_discard_expr(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-						} else if (_node_matches_discard(onode->arguments[1], true) &&
+						}
+						if (idx_d && !p_assigning &&
 								onode->arguments[0]->type != SL::Node::NODE_TYPE_VARIABLE &&
 								onode->arguments[0]->type != SL::Node::NODE_TYPE_ARRAY) {
 							_hoist_expr_temp(onode->arguments[0], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
 						}
-						_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+						if (idx_d) {
+							_lower_discard_expr(onode->arguments[1], p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+						}
 					}
 				} break;
 				default: {
@@ -818,7 +932,8 @@ void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, co
 						const SL::Node *arg = onode->arguments[i];
 						if (_node_matches_discard(arg, true)) {
 							_lower_discard_expr(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-						} else if (i < last_d) {
+						}
+						if (i < last_d) {
 							_hoist_expr_temp(arg, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
 						}
 					}
@@ -837,7 +952,8 @@ void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, co
 				const SL::Node *init = acnode->initializer[i];
 				if (_node_matches_discard(init, true)) {
 					_lower_discard_expr(init, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-				} else if (i < last_d) {
+				}
+				if (i < last_d) {
 					_hoist_expr_temp(init, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
 				}
 			}
@@ -845,25 +961,53 @@ void ShaderCompiler::_lower_discard_expr(const SL::Node *p_node, int p_level, co
 		case SL::Node::NODE_TYPE_MEMBER: {
 			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
 			if (mnode->assign_expression != nullptr) {
-				_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-				_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
-				_lower_discard_expr(mnode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				if (_node_matches_discard(mnode->assign_expression, true)) {
+					_hoist_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
+					if (mnode->index_expression) {
+						if (_node_matches_discard(mnode->index_expression, true)) {
+							_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+						}
+						_hoist_expr_temp(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+					}
+					_lower_discard_expr(mnode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				} else {
+					if (_node_matches_discard(mnode->index_expression, true)) {
+						_hoist_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+						_lower_discard_expr(mnode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+					} else {
+						_lower_lvalue_indices(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, true);
+					}
+					_lower_discard_expr(mnode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
 			} else {
 				const SL::Node *tail = mnode->call_expression ? mnode->call_expression : mnode->index_expression;
 				bool tail_d = _node_matches_discard(tail, true);
 				if (_node_matches_discard(mnode->owner, true)) {
 					_lower_discard_expr(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-				} else if (tail_d) {
+				}
+				if (tail_d && !p_assigning) {
 					_hoist_expr_temp(mnode->owner, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
 				}
-				_lower_discard_expr(tail, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				if (tail_d) {
+					_lower_discard_expr(tail, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
 			}
 		} break;
 		case SL::Node::NODE_TYPE_ARRAY: {
 			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
 			if (anode->assign_expression != nullptr) {
-				_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
-				_lower_discard_expr(anode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				if (_node_matches_discard(anode->assign_expression, true)) {
+					if (anode->index_expression) {
+						if (_node_matches_discard(anode->index_expression, true)) {
+							_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+						}
+						_hoist_expr_temp(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions);
+					}
+					_lower_discard_expr(anode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				} else {
+					_lower_discard_expr(anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+					_lower_discard_expr(anode->assign_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
+				}
 			} else {
 				_lower_discard_expr(anode->call_expression ? anode->call_expression : anode->index_expression, p_level, p_block, r_preamble, r_gen_code, p_actions, p_default_actions, false);
 			}
@@ -916,7 +1060,8 @@ void ShaderCompiler::_emit_discard_block_stmt(const SL::Node *p_stmt, int p_leve
 				for (int j = 0; j <= last_d; j++) {
 					if (_node_matches_discard(decl.initializer[j], true)) {
 						_lower_discard_expr(decl.initializer[j], p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions, p_assigning);
-					} else if (j < last_d) {
+					}
+					if (j < last_d) {
 						_hoist_expr_temp(decl.initializer[j], p_level, p_block, preamble, r_gen_code, p_actions, p_default_actions);
 					}
 				}
@@ -2137,7 +2282,13 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					if (!p_actions.discard_replacement.is_empty()) {
 						prefix += " " + p_actions.discard_replacement;
 					}
-					code = _mktab(p_level) + "{ " + prefix + " " + _discard_return_code(function) + " }\n";
+					String body = "{ " + prefix + " " + _discard_return_code(function) + " }";
+					if (!p_actions.discard_guard.is_empty()) {
+						// Outer braces keep an unbraced `if (cond) discard; else ...` from binding `else` to the guard.
+						code = _mktab(p_level) + "{ if (" + p_actions.discard_guard + ") " + body + " }\n";
+					} else {
+						code = _mktab(p_level) + body + "\n";
+					}
 				} else {
 					code = p_actions.discard_replacement.is_empty() ? "discard;" : p_actions.discard_replacement;
 				}

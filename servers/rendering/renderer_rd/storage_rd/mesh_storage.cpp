@@ -2243,7 +2243,10 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 		const uint64_t size_bytes = count * sizeof(float);
 		const uint64_t offset_bytes = uint64_t(multimesh->motion_vectors_current_offset) * uint64_t(multimesh->stride_cache) * sizeof(float);
 		Vector<float> ret;
-		ret.resize(int(count));
+		ERR_FAIL_COND_V(ret.resize(int(count)) != OK, Vector<float>());
+		if (size_bytes == 0) {
+			return ret;
+		}
 		float *w = ret.ptrw();
 
 		if (multimesh->data_cache.size()) {

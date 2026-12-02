@@ -162,7 +162,7 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
 
 - Custom shader `discard;` unwinding through nested and non-void helper functions (`ShaderCompiler` `discard_flag`), with direct `ignoreIntersectionEXT` in any-hit.
 - Cherry-picks from `MarcelineVPQ/godot` (MIT): empty hit-group unreferenced stage, Vulkan 1.2 feature-chain dedup, cached RT library cleanup (plus general library teardown cleanup), driver callback barrier, storage image format match, and coherent `rt_depth_image`.
-- Cherry-picks from `Wagnard/godot` (MIT): `SCsub` RT include tracking (`shaders/effects` and `shaders/environment`), BRDF sampling NaN clamp, `material_free()` mutex unlink, atomic pipeline cache save, instance uniform clear, and MultiMesh readback bounds check.
+- Cherry-picks from `Wagnard/godot` (MIT): `SCsub` RT include tracking (`shaders/environment`), BRDF sampling NaN clamp, `material_free()` mutex unlink, atomic pipeline cache save, instance uniform clear, and MultiMesh readback bounds check.
 
 ## Not solved
 

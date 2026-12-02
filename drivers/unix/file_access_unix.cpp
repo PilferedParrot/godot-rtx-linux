@@ -204,7 +204,16 @@ void FileAccessUnix::_close() {
 		return;
 	}
 
-	fclose(f);
+	const bool writable = (flags & WRITE) != 0;
+	const bool stream_error = (ferror(f) != 0);
+	const bool close_failed = (fclose(f) != 0);
+	const bool write_failed = (writable && close_failed) || (last_error == ERR_FILE_CANT_WRITE) ||
+			(writable && stream_error && (flags == WRITE || last_error != ERR_FILE_CANT_READ));
+	if (write_failed) {
+		last_error = ERR_FILE_CANT_WRITE;
+	} else if (!writable && (stream_error || close_failed)) {
+		last_error = ERR_FILE_CANT_READ;
+	}
 	f = nullptr;
 
 	if (close_notification_func) {
@@ -212,6 +221,15 @@ void FileAccessUnix::_close() {
 	}
 
 	if (!save_path.is_empty()) {
+		if (write_failed) {
+			::unlink(path.utf8().get_data());
+			if (close_fail_notify) {
+				close_fail_notify(save_path);
+			}
+			save_path = "";
+			ERR_FAIL_MSG("Failed to close temporary file before replacing destination.");
+		}
+
 		int rename_error = rename(path.utf8().get_data(), save_path.utf8().get_data());
 
 		if (rename_error && close_fail_notify) {
@@ -332,10 +350,14 @@ Error FileAccessUnix::resize(int64_t p_length) {
 
 void FileAccessUnix::flush() {
 	ERR_FAIL_NULL_MSG(f, "File must be opened before use.");
-	if (fflush(f) != 0) {
+	if ((flags & WRITE) == 0) {
+		return;
+	}
+	bool flush_failed = (fflush(f) != 0);
+	check_errors(true);
+	if (flush_failed) {
 		last_error = ERR_FILE_CANT_WRITE;
 	}
-	check_errors(true);
 }
 
 bool FileAccessUnix::store_buffer(const uint8_t *p_src, uint64_t p_length) {

@@ -5358,7 +5358,10 @@ size_t RenderingDeviceDriverVulkan::pipeline_cache_query_size() {
 Vector<uint8_t> RenderingDeviceDriverVulkan::pipeline_cache_serialize() {
 	DEV_ASSERT(pipelines_cache.vk_cache);
 
-	pipelines_cache.buffer.resize(pipelines_cache.current_size + sizeof(PipelineCacheHeader));
+	ERR_FAIL_COND_V(pipelines_cache.current_size > SIZE_MAX - sizeof(PipelineCacheHeader), Vector<uint8_t>());
+	const size_t total_size = pipelines_cache.current_size + sizeof(PipelineCacheHeader);
+	ERR_FAIL_COND_V(total_size > size_t(INT32_MAX), Vector<uint8_t>());
+	ERR_FAIL_COND_V(pipelines_cache.buffer.resize(int(total_size)) != OK, Vector<uint8_t>());
 
 	VkResult err = vkGetPipelineCacheData(vk_device, pipelines_cache.vk_cache, &pipelines_cache.current_size, pipelines_cache.buffer.ptrw() + sizeof(PipelineCacheHeader));
 	ERR_FAIL_COND_V(err != VK_SUCCESS && err != VK_INCOMPLETE, Vector<uint8_t>()); // Incomplete is OK because the cache may have grown since the size was queried (unless when exiting).
@@ -5367,7 +5370,8 @@ Vector<uint8_t> RenderingDeviceDriverVulkan::pipeline_cache_serialize() {
 	// the buffer holds (a cache that grew since the size query returns VK_INCOMPLETE; what was written is still valid
 	// initial data, Vulkan spec). The saved file must end there: pipeline_cache_create() refuses a file whose size is not
 	// the header's data_size.
-	pipelines_cache.buffer.resize(pipelines_cache.current_size + sizeof(PipelineCacheHeader));
+	ERR_FAIL_COND_V(pipelines_cache.current_size > total_size - sizeof(PipelineCacheHeader), Vector<uint8_t>());
+	ERR_FAIL_COND_V(pipelines_cache.buffer.resize(int(pipelines_cache.current_size + sizeof(PipelineCacheHeader))) != OK, Vector<uint8_t>());
 
 	PipelineCacheHeader *header = (PipelineCacheHeader *)pipelines_cache.buffer.ptrw();
 	header->data_size = pipelines_cache.current_size;
