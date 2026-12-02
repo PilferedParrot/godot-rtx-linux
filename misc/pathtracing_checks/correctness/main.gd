@@ -74,6 +74,9 @@ extends Node3D
 #   --case=slab      a thin slab (one quad, uniform int rt_slab_medium = 2, rt_slab_thickness_m 0.1) on the left and a box
 #                      of the same glass 0.1 m thick on the right, both turned 40 degrees before a checker wall: traced,
 #                      the two tint and shift the wall alike (--noshift: the slab's ray not shifted, rt_slab_shifts_ray).
+#   --case=helperdiscard four quads before a blue background, discarding on their right halves inside helper functions
+#                      (void helper followed by ALPHA=1.0, nested helpers, non-void/bool helpers, blend_premul_alpha +
+#                      depth_draw_always): prints probe colors and HELPERDISCARD CHECK PASS or FAIL (exit 1).
 # --shot=<png> saves frame --frames=<n> (default 60) and prints the mean of a few probe pixels.
 var frames := 0
 var want := 60
@@ -91,6 +94,8 @@ var skin_skel: Skeleton3D = null   # skin: bone 1 bends to and fro
 var accum := 1                   # --accum=<n>: the furnace's numbers are the mean of the last n frames
 var stripes: Array[Vector3] = []   # fluorderiv: the spheres' centres, the one taking a derivative first, then the control
 var stripes_cam: Camera3D = null
+var helperdiscard_quads: Array[Vector3] = []
+var helperdiscard_cam: Camera3D = null
 var exit_code := 0
 
 func _ready():
@@ -152,7 +157,7 @@ func _ready():
 	for m in [[1, 1.5, Vector3.ZERO], [2, 1.5, Vector3(0.2, 1.5, 3.0)], [3, 1.5, Vector3(2.0, 0.6, 0.3)]]:
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_index_of_refraction" % m[0], RenderingServer.GLOBAL_VAR_TYPE_FLOAT, m[1])
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_absorption_per_m" % m[0], RenderingServer.GLOBAL_VAR_TYPE_VEC3, m[2])
-	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate" and which != "furnace":
+	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate" and which != "furnace" and which != "helperdiscard":
 		_floor()
 	match which:
 		"normalbuf":
@@ -776,6 +781,46 @@ func _ready():
 			p.position = Vector3(0, 0.8, 0)
 			p.material_override = m
 			add_child(p)
+		"helperdiscard":
+			env.sky.sky_material.energy_multiplier = 0.02
+			sun.light_energy = 0.0
+			cam.position = Vector3(0, 1.0, 4.8)
+			cam.look_at(Vector3(0, 1.0, 0))
+			var bg_sh := Shader.new()
+			bg_sh.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.0); EMISSION = vec3(0.0, 0.25, 0.95); }\n"
+			var bg_m := ShaderMaterial.new()
+			bg_m.shader = bg_sh
+			var bg_qm := QuadMesh.new()
+			bg_qm.size = Vector2(10.0, 6.0)
+			var bg := MeshInstance3D.new()
+			bg.mesh = bg_qm
+			bg.position = Vector3(0, 1.0, -0.5)
+			bg.material_override = bg_m
+			add_child(bg)
+			var shader_codes := [
+				# 1. void helper followed by statements overwriting EMISSION and ALPHA
+				"shader_type spatial;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
+				# 2. nested helpers (outer -> inner -> discard)
+				"shader_type spatial;\nvoid inner_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid outer_discard(vec2 uv) {\n\tinner_discard(uv);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\touter_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n}\n",
+				# 3. non-void helpers + conditional discard expression
+				"shader_type spatial;\nbool keep_or_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n\treturn true;\n}\nvec3 color_or_discard(vec2 uv) {\n\tif (!keep_or_discard(uv)) { return vec3(0.0); }\n\treturn vec3(0.95, 0.15, 0.05);\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\tif (keep_or_discard(UV)) {\n\t\tEMISSION = color_or_discard(UV);\n\t}\n}\n",
+				# 4. blend_premul_alpha + depth_draw_always calling discard in a helper
+				"shader_type spatial;\nrender_mode blend_premul_alpha, depth_draw_always;\nvoid helper_discard(vec2 uv) {\n\tif (uv.x > 0.5) { discard; }\n}\nvoid fragment() {\n\tALBEDO = vec3(0.0);\n\thelper_discard(UV);\n\tEMISSION = vec3(0.95, 0.15, 0.05);\n\tALPHA = 1.0;\n}\n",
+			]
+			for i in shader_codes.size():
+				var sh := Shader.new()
+				sh.code = shader_codes[i]
+				var m := ShaderMaterial.new()
+				m.shader = sh
+				var qm := QuadMesh.new()
+				qm.size = Vector2(1.1, 1.4)
+				var q := MeshInstance3D.new()
+				q.mesh = qm
+				q.position = Vector3(i * 1.4 - 2.1, 1.0, 0.0)
+				q.material_override = m
+				add_child(q)
+				helperdiscard_quads.append(q.position)
+			helperdiscard_cam = cam
 
 func _floor():
 	var plane := PlaneMesh.new()
@@ -806,6 +851,8 @@ func _process(_d):
 	if frames == want:
 		if stripes_cam != null:
 			_stripes_check(get_viewport().get_texture().get_image())
+		if helperdiscard_cam != null:
+			_helperdiscard_check(get_viewport().get_texture().get_image())
 		if shot != "":
 			var img := get_viewport().get_texture().get_image()
 			img.save_png(shot)
@@ -889,6 +936,24 @@ func _stripes_check(img: Image):
 	# 0.75: the derivative sphere striped as the control is, within the difference in how the lamp falls on the two
 	var ok := ratio[1] >= 1.5 and ratio[0] >= ratio[1] * 0.75
 	print("FLUORDERIV CHECK " + ("PASS" if ok else "FAIL"))
+	if not ok:
+		exit_code = 1
+
+func _helperdiscard_check(img: Image):
+	var scale := float(img.get_width()) / get_viewport().get_visible_rect().size.x
+	var ok := true
+	var out := "PT-CHECK helperdiscard"
+	for i in helperdiscard_quads.size():
+		var c := helperdiscard_quads[i]
+		var pl := helperdiscard_cam.unproject_position(c + Vector3(-0.27, 0, 0)) * scale
+		var pr := helperdiscard_cam.unproject_position(c + Vector3(0.27, 0, 0)) * scale
+		var cl := img.get_pixel(int(pl.x), int(pl.y))
+		var cr := img.get_pixel(int(pr.x), int(pr.y))
+		out += " q%d[L(%.2f %.2f %.2f) R(%.2f %.2f %.2f)]" % [i, cl.r, cl.g, cl.b, cr.r, cr.g, cr.b]
+		if cl.r < 0.5 or cl.b > 0.35 or cr.b < 0.5 or cr.r > 0.35:
+			ok = false
+	print(out)
+	print("HELPERDISCARD CHECK " + ("PASS" if ok else "FAIL"))
 	if not ok:
 		exit_code = 1
 
