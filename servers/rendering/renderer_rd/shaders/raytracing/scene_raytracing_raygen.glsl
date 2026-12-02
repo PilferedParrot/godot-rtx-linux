@@ -1037,15 +1037,19 @@ void main() {
 			}
 
 			// Sky velocity: the direction reprojected at infinity (w = 0) with the unjittered VPs, so only the camera's
-			// rotation moves the sky, never its translation.
+			// rotation moves the sky, never its translation. Orthogonal projections leave w = 0, so guard against / 0.
 			{
 				vec4 curr_clip = curr_vp_unjittered * vec4(gl_WorldRayDirectionEXT, 0.0);
 				vec4 prev_clip = prev_vp_unjittered * vec4(gl_WorldRayDirectionEXT, 0.0);
-				vec2 curr_uv = curr_clip.xy / curr_clip.w * 0.5 + 0.5;
-				vec2 prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
-				imageStore(rt_velocity_image, pixel, vec4(prev_uv - curr_uv, 0.0, 0.0));
+				vec2 sky_mv = vec2(0.0);
+				if (abs(curr_clip.w) > 1e-6 && abs(prev_clip.w) > 1e-6) {
+					vec2 curr_uv = curr_clip.xy / curr_clip.w * 0.5 + 0.5;
+					vec2 prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
+					sky_mv = prev_uv - curr_uv;
+				}
+				imageStore(rt_velocity_image, pixel, vec4(sky_mv, 0.0, 0.0));
 #ifdef DLSS_RR_ENABLED
-				dlss_rr_write_specular_motion_vector(prev_uv - curr_uv);
+				dlss_rr_write_specular_motion_vector(sky_mv);
 #endif
 			}
 		}
