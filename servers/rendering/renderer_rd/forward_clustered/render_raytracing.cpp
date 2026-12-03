@@ -139,6 +139,8 @@ static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
 	_free_rid_if_valid(r_entry.owned_ib);
 	_free_rid_if_valid(r_entry.owned_vb_full);
 	_free_rid_if_valid(r_entry.prev_pos_vb);
+	_free_rid_if_valid(r_entry.capture_rest_buffer);
+	_free_rid_if_valid(r_entry.capture_attr_buffer);
 }
 
 static void _reset_deformed_entry(RTDeformedCacheEntry &r_entry) {
@@ -198,14 +200,17 @@ static bool _rt_ensure_capture_records(RTMergedMMEntry &r_entry, uint32_t p_byte
 	return true;
 }
 
-// Copies into r_entry the instance records the capture draw of this view read (p_bake.capture_records_*), for its
-// bake to publish (capture_records_valid). Recorded in phase 1 right after the capture draws, with no write of the
-// records recorded in between, so the graph hands the copy the same bytes the capture read. Nothing is copied, and the
-// bake publishes none, unless the buffer and motion vector half are still the ones the draw bound and the range fits.
+static bool _rt_capture_rest_layout(void *p_mesh_surface, bool p_deformed_output, RTCaptureRest &r_rest);
+
+// Copies into r_entry what the capture draw of this view read besides the mesh's triangles, for its bake to publish
+// (capture_records_valid): the instance records (p_bake.capture_records_*) and, after them, the rest positions of
+// p_mesh_surface (the draw pass's mesh). Recorded in phase 1 right after the capture draws, with no write of either
+// recorded in between, so the graph hands the copy the same bytes the capture read. Nothing is copied, and the bake
+// publishes none, unless the buffer and motion vector half are still the ones the draw bound and the range fits.
 // Particle trails get no copy: their vertices blend a transform per trail step, which one record cannot stand for.
-static void _rt_copy_capture_records(RTMergedMMEntry &r_entry, const RTInstanceSource &p_source, const RTMergeBakeInputs &p_bake, bool p_uses_trails) {
+static void _rt_copy_capture_inputs(RTMergedMMEntry &r_entry, void *p_mesh_surface, const RTInstanceSource &p_source, const RTMergeBakeInputs &p_bake, bool p_uses_trails) {
 	r_entry.capture_records_pending = false;
-	r_entry.capture_records_valid = false; // This copy overwrites the records the entry's last bake was published with.
+	r_entry.capture_records_valid = false; // This copy overwrites what the entry's last bake was published with.
 	if (p_uses_trails || !p_bake.capture_records_buffer.is_valid() || p_source.count == 0 || p_source.stride < 12 || p_source.stride > 0xFFu) {
 		return;
 	}
@@ -223,14 +228,33 @@ static void _rt_copy_capture_records(RTMergedMMEntry &r_entry, const RTInstanceS
 	}
 	ERR_FAIL_COND_MSG(buffer != p_bake.capture_records_buffer || current != p_bake.capture_records_offset || buffer != p_source.gpu_buffer,
 			"RT: the instance records changed between a capture draw and build_tlas.");
+	RD *rd = RD::get_singleton();
 	const uint64_t record_bytes = uint64_t(p_source.stride) * sizeof(float);
 	const uint64_t src_offset = uint64_t(p_source.current_offset) * record_bytes;
 	const uint64_t size = uint64_t(p_source.count) * record_bytes;
-	ERR_FAIL_COND(size > UINT32_MAX || src_offset > UINT32_MAX || src_offset + size > RD::get_singleton()->buffer_get_size(buffer));
-	if (!_rt_ensure_capture_records(r_entry, uint32_t(size))) {
+	ERR_FAIL_COND(size > UINT32_MAX || src_offset > UINT32_MAX || src_offset + size > rd->buffer_get_size(buffer));
+	// The rest positions vertex() read: the surface's own (a MultiMesh or particle mesh has no skeleton or blend shape
+	// output). Without them (2D, or a buffer too short) the records are still copied, and the hit shader keeps the
+	// posed point.
+	RTCaptureRest rest;
+	RID rest_source;
+	if (_rt_capture_rest_layout(p_mesh_surface, false, rest)) {
+		rest_source = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_vertex_buffer(p_mesh_surface);
+		rest.offset = (size + 15u) & ~uint64_t(15u);
+		if (!rest_source.is_valid() || rd->buffer_get_size(rest_source) < rest.bytes() || rest.offset + rest.bytes() > UINT32_MAX) {
+			rest = RTCaptureRest();
+			rest_source = RID();
+		}
+	}
+	const uint64_t total = rest.stride ? rest.offset + rest.bytes() : size;
+	if (!_rt_ensure_capture_records(r_entry, uint32_t(total))) {
 		return;
 	}
-	ERR_FAIL_COND(RD::get_singleton()->buffer_copy(buffer, r_entry.capture_records, uint32_t(src_offset), 0, uint32_t(size)) != OK);
+	ERR_FAIL_COND(rd->buffer_copy(buffer, r_entry.capture_records, uint32_t(src_offset), 0, uint32_t(size)) != OK);
+	if (rest.stride) {
+		ERR_FAIL_COND(rd->buffer_copy(rest_source, r_entry.capture_records, 0, uint32_t(rest.offset), uint32_t(rest.bytes())) != OK);
+	}
+	r_entry.capture_rest = rest;
 	// The copy's own shape: a held capture keeps it even when the MultiMesh is reallocated with colors or custom data
 	// added or removed and the same instance count.
 	r_entry.capture_records_count = p_source.count;
@@ -354,7 +378,7 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	r_source.color_offset = mesh_storage->multimesh_uses_colors(p_multimesh) ? mesh_storage->multimesh_get_color_offset(p_multimesh) : UINT32_MAX;
 	r_source.custom_offset = mesh_storage->multimesh_uses_custom_data(p_multimesh) ? mesh_storage->multimesh_get_custom_data_offset(p_multimesh) : UINT32_MAX;
 	// The records version, not multimesh_get_last_change: that one moves only with motion vectors, so without them a
-	// merged bake missed new transforms and a held capture's check below could not see them change.
+	// merged bake missed new transforms and capture planning could not see the records change.
 	r_source.last_change = mesh_storage->multimesh_get_records_version(p_multimesh);
 	return r_source.count > 0;
 }
@@ -1369,64 +1393,135 @@ static void _rt_clear_rest_positions(RT_GeometryData &r_geometry, RTGeometrySour
 	r_sources.rest_vertex = RID();
 }
 
-// Points r_geometry's rest positions at p_rest_vb, a 3D surface's own vertex buffer (p_compressed: its UNORM16 positions,
-// decoded with the surface AABB in the aabb fields, which only RT_GEOM_FLAG_COMPRESSED geometry uses otherwise) or a
-// skeleton or blend shape output (float3), holding p_vertex_count positions first. Left clear when it is shorter.
-static void _rt_point_rest_positions(void *p_mesh_surface, RID p_rest_vb, bool p_compressed, uint32_t p_vertex_count,
+// The layout of the rest positions a capture's vertex() read from p_mesh_surface's own vertex buffer (its first
+// vertex_count positions: float3, or UNORM16 x4 in the surface AABB when compressed) or, p_deformed_output, from its
+// skeleton or blend shape output (float3 first). False where the hit shaders can't re-run vertex() from them: 2D
+// surfaces, and the output of a compressed surface, whose layout is not shown to be float3 positions first.
+static bool _rt_capture_rest_layout(void *p_mesh_surface, bool p_deformed_output, RTCaptureRest &r_rest) {
+	r_rest = RTCaptureRest();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint64_t format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
+	const bool compressed = format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || (p_deformed_output && compressed)) {
+		return false;
+	}
+	r_rest.vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
+	r_rest.compressed = compressed && !p_deformed_output;
+	r_rest.stride = r_rest.compressed ? sizeof(uint16_t) * 4 : sizeof(float) * 3;
+	if (r_rest.compressed) {
+		r_rest.aabb = mesh_storage->mesh_surface_get_aabb(p_mesh_surface);
+	}
+	return r_rest.vertex_count > 0;
+}
+
+// Points r_geometry's rest positions at a capture's copy of them: p_rest, at p_buffer_address + p_rest.offset in
+// p_buffer. Compressed ones are decoded with the AABB of the copy, in the aabb fields, which only
+// RT_GEOM_FLAG_COMPRESSED geometry uses otherwise.
+static void _rt_point_rest_positions(RID p_buffer, uint64_t p_buffer_address, const RTCaptureRest &p_rest,
 		RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
 	_rt_clear_rest_positions(r_geometry, r_sources);
-	const uint32_t stride = p_compressed ? sizeof(uint16_t) * 4 : sizeof(float) * 3;
-	if (p_vertex_count == 0 || RD::get_singleton()->buffer_get_size(p_rest_vb) < uint64_t(p_vertex_count) * stride) {
+	if (p_rest.stride == 0 || p_buffer_address == 0) {
 		return;
 	}
-	const uint64_t rest_address = _rt_buffer_address(p_rest_vb, r_sources.rest_vertex);
+	const uint64_t rest_address = _rt_buffer_address(p_buffer, p_buffer_address, r_sources.rest_vertex) + p_rest.offset;
 	r_geometry.rest_vertex_buffer_address_lo = static_cast<uint32_t>(rest_address & 0xFFFFFFFFULL);
 	r_geometry.rest_vertex_buffer_address_hi = static_cast<uint32_t>(rest_address >> 32);
-	r_geometry.rest_position_stride = stride;
-	if (p_compressed) {
+	r_geometry.rest_position_stride = p_rest.stride;
+	if (p_rest.compressed) {
 		DEV_ASSERT(!(r_geometry.flags & RT_GEOM_FLAG_COMPRESSED));
-		const AABB surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(p_mesh_surface);
 		r_geometry.rest_flags = RT_REST_FLAG_COMPRESSED;
-		r_geometry.aabb_size_x = surface_aabb.size.x;
-		r_geometry.aabb_size_y = surface_aabb.size.y;
-		r_geometry.aabb_size_z = surface_aabb.size.z;
-		r_geometry.aabb_pos_x = surface_aabb.position.x;
-		r_geometry.aabb_pos_y = surface_aabb.position.y;
-		r_geometry.aabb_pos_z = surface_aabb.position.z;
+		r_geometry.aabb_size_x = p_rest.aabb.size.x;
+		r_geometry.aabb_size_y = p_rest.aabb.size.y;
+		r_geometry.aabb_size_z = p_rest.aabb.size.z;
+		r_geometry.aabb_pos_x = p_rest.aabb.position.x;
+		r_geometry.aabb_pos_y = p_rest.aabb.position.y;
+		r_geometry.aabb_pos_z = p_rest.aabb.position.z;
 	}
 }
 
-// Points a captured surface's geometry at the positions its vertex() read, so a hit shader re-running vertex() for the
-// varyings starts where the rasterizer's did. Looked up every frame: a skeleton swaps its output buffers.
-// From github.com/KeesTucker/godot-nvidia-rtx 45ae65f84e (MIT), by way of the 4.8 line's 0eb709fa60.
-static void _set_rest_positions(void *p_mesh_surface, const RTDeformedGeometrySource &p_source, uint64_t p_capture_rest_stamp,
+// Grows r_buffer, a device-addressed storage buffer of the capture's own, to hold p_bytes; false when it can't.
+static bool _rt_ensure_capture_copy(RID &r_buffer, uint64_t &r_address, uint32_t &r_capacity, uint32_t p_bytes, const char *p_name) {
+	if (r_buffer.is_valid() && r_capacity >= p_bytes) {
+		return true;
+	}
+	RD *rd = RD::get_singleton();
+	// Freed through RD, which keeps it alive until traces already submitted against the old address are done.
+	_free_rid_if_valid(r_buffer);
+	r_address = 0;
+	r_capacity = 0;
+	r_buffer = rd->storage_buffer_create(p_bytes, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	ERR_FAIL_COND_V(!r_buffer.is_valid(), false);
+	r_address = rd->buffer_get_device_address(r_buffer);
+	if (r_address == 0) {
+		_free_rid_if_valid(r_buffer);
+		ERR_FAIL_V_MSG(false, vformat("No device address for the %s.", p_name));
+	}
+	r_capacity = p_bytes;
+	rd->set_resource_name(r_buffer, p_name);
+	return true;
+}
+
+// Copies what a captured mesh surface's new capture read besides its triangles into r_entry, in the same frame and view
+// as the capture draw, before anything recorded later (a PRE_OPAQUE callback, say) can rewrite it:
+// - the rest positions (RTDeformedCacheEntry::capture_rest), from the skeleton or blend shape output when the instance
+//   has one (selected for this frame before the draw), else from the surface's own vertex buffer;
+// - the surface's attribute buffer (capture_attr_buffer).
+static void _rt_copy_deformed_capture_inputs(void *p_mesh_surface, const RTDeformedGeometrySource &p_source, RTDeformedCacheEntry &r_entry) {
+	r_entry.capture_rest_valid = false; // The copies below replace what the held capture was drawn from.
+	r_entry.capture_attr_valid = false;
+	RD *rd = RD::get_singleton();
+	const RID attributes = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_attribute_buffer(p_mesh_surface);
+	if (attributes.is_valid()) {
+		const uint64_t attr_bytes = rd->buffer_get_size(attributes);
+		if (attr_bytes > 0 && attr_bytes <= UINT32_MAX &&
+				_rt_ensure_capture_copy(r_entry.capture_attr_buffer, r_entry.capture_attr_address, r_entry.capture_attr_capacity, uint32_t(attr_bytes), "RT captured attributes")) {
+			ERR_FAIL_COND(rd->buffer_copy(attributes, r_entry.capture_attr_buffer, 0, 0, uint32_t(attr_bytes)) != OK);
+			r_entry.capture_attr_valid = true;
+		}
+	}
+	const bool deformed_output = p_source.rest_deformed_vb.is_valid();
+	RTCaptureRest rest;
+	if (!_rt_capture_rest_layout(p_mesh_surface, deformed_output, rest)) {
+		return;
+	}
+	const RID source = deformed_output ? p_source.rest_deformed_vb : RendererRD::MeshStorage::get_singleton()->mesh_surface_get_vertex_buffer(p_mesh_surface);
+	const uint64_t bytes = rest.bytes();
+	if (!source.is_valid() || bytes > UINT32_MAX || rd->buffer_get_size(source) < bytes) {
+		return;
+	}
+	if (!_rt_ensure_capture_copy(r_entry.capture_rest_buffer, r_entry.capture_rest_address, r_entry.capture_rest_capacity, uint32_t(bytes), "RT captured rest positions")) {
+		return;
+	}
+	ERR_FAIL_COND(rd->buffer_copy(source, r_entry.capture_rest_buffer, 0, 0, uint32_t(bytes)) != OK);
+	r_entry.capture_rest = rest;
+	r_entry.capture_rest_valid = true;
+}
+
+// Points a captured surface's geometry at the positions and attributes its vertex() read, as copied with its capture,
+// so a hit shader re-running vertex() for the varyings starts where the rasterizer's did, however long the capture is
+// held. Rest positions from github.com/KeesTucker/godot-nvidia-rtx 45ae65f84e (MIT), by way of the 4.8 line's 0eb709fa60.
+static void _set_capture_inputs(void *p_mesh_surface, const RTDeformedGeometrySource &p_source, const RTDeformedCacheEntry &p_entry,
 		RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
 	_rt_clear_rest_positions(r_geometry, r_sources);
+	if (!p_source.captured || !p_entry.capture_attr_valid) {
+		// The surface's own attributes, as the BLAS build set them.
+		const RID attributes = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_attribute_buffer(p_mesh_surface);
+		r_geometry.attribute_buffer_address = attributes.is_valid() ? _rt_buffer_address(attributes, r_sources.attribute) : 0;
+		if (!attributes.is_valid()) {
+			r_sources.attribute = RID();
+		}
+	}
 	if (!p_source.captured) {
 		return;
 	}
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const uint64_t format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
-	if (format & RSE::ARRAY_FLAG_USE_2D_VERTICES) {
-		return;
+	if (p_entry.capture_rest_valid && p_entry.capture_rest.vertex_count == r_geometry.vertex_count &&
+			p_entry.capture_rest.bytes() <= p_entry.capture_rest_capacity) {
+		// A deformed surface is never RT_GEOM_FLAG_COMPRESSED.
+		_rt_point_rest_positions(p_entry.capture_rest_buffer, p_entry.capture_rest_address, p_entry.capture_rest, r_geometry, r_sources);
 	}
-	const bool reads_deformed_output = p_source.rest_deformed_vb.is_valid();
-	// The skeleton or blend shape output of a compressed surface: its layout is not shown to be float3 positions first.
-	if (reads_deformed_output && (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
-		return;
+	if (p_entry.capture_attr_valid) {
+		r_geometry.attribute_buffer_address = _rt_buffer_address(p_entry.capture_attr_buffer, p_entry.capture_attr_address, r_sources.attribute);
 	}
-	// A held capture drawn from an older skeleton or blend shape output: that output is overwritten, and the current
-	// one would pair this pose's rest points with the held triangles. The posed point stands in until the next capture.
-	if (reads_deformed_output && p_source.rest_deformed_stamp != p_capture_rest_stamp) {
-		return;
-	}
-	const RID rest_vb = reads_deformed_output ? p_source.rest_deformed_vb : mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
-	if (!rest_vb.is_valid()) {
-		return;
-	}
-	// A deformed surface is never RT_GEOM_FLAG_COMPRESSED.
-	_rt_point_rest_positions(p_mesh_surface, rest_vb, !reads_deformed_output && (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES),
-			mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface), r_geometry, r_sources);
 }
 
 RTSurfaceData *RenderRaytracing::process_deformed_surface(
@@ -1513,7 +1608,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		ERR_FAIL_COND_V_MSG(!p_source.current_vb.is_valid(), nullptr, "Captured surface has new data but no capture recorded this view.");
 		rd->buffer_copy(p_source.current_vb, entry.owned_vb_full, p_source.current_vb_offset, 0, full_size);
 		entry.prev_pos_current = false;
-		entry.capture_rest_stamp = p_source.rest_deformed_stamp;
+		if (p_source.captured) {
+			_rt_copy_deformed_capture_inputs(p_mesh_surface, p_source, entry);
+		}
 	}
 	if (!entry.prev_pos_seeded) {
 		// Seed prev = current so motion vectors are zero on the first frame.
@@ -1547,7 +1644,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		const uint64_t prev_addr = _rt_buffer_address(entry.prev_pos_vb, entry.prev_pos_vb_address, entry.ptr->sources.prev_vertex);
 		entry.ptr->geometry.prev_vertex_buffer_address_lo = static_cast<uint32_t>(prev_addr & 0xFFFFFFFFULL);
 		entry.ptr->geometry.prev_vertex_buffer_address_hi = static_cast<uint32_t>(prev_addr >> 32);
-		_set_rest_positions(p_mesh_surface, p_source, entry.capture_rest_stamp, entry.ptr->geometry, entry.ptr->sources);
+		_set_capture_inputs(p_mesh_surface, p_source, entry, entry.ptr->geometry, entry.ptr->sources);
 	}
 
 	entry.cached_change_stamp = p_source.change_stamp;
@@ -3850,7 +3947,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	// Dynamic items follow the scheduler; static ones (always REFIT) rebake only when their inputs changed. A captured
 	// entry bakes every capture recorded for it, in whichever view recorded it: the view that touched it first this
-	// frame may have held it, and the capture's records were copied for this bake (_rt_copy_capture_records).
+	// frame may have held it, and the capture's records were copied for this bake (_rt_copy_capture_inputs).
 	const bool needs_rebake = p_inputs.captured
 			? new_capture && p_action != RT_SCHEDULER_HOLD
 			: first_touch_this_frame && (p_action == RT_SCHEDULER_REBUILD || (p_action == RT_SCHEDULER_REFIT && (inputs_changed || !entry.blas_built_once)));
@@ -4248,7 +4345,8 @@ void RenderRaytracing::_log_memory_census(uint32_t p_frame) {
 			continue;
 		}
 		def_n++;
-		def_b += rd->buffer_get_size(e->owned_vb_full) + rd->buffer_get_size(e->prev_pos_vb) + rd->buffer_get_size(e->owned_ib);
+		def_b += rd->buffer_get_size(e->owned_vb_full) + rd->buffer_get_size(e->prev_pos_vb) + rd->buffer_get_size(e->owned_ib) +
+				rd->buffer_get_size(e->capture_rest_buffer) + rd->buffer_get_size(e->capture_attr_buffer);
 		if (e->ptr) {
 			def_b += rd->acceleration_structure_get_storage_size(e->ptr->blas);
 		}
@@ -4941,7 +5039,9 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		}
 
 		PendingMMSurface pending;
-		const bool uses_trails = (mm_surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS) && source.trail_steps > 1;
+		// As the raster shader: its USE_PARTICLE_TRAILS path reads the records of every trail step from record 0,
+		// whatever the step count and motion vector half.
+		const bool uses_trails = mm_surf->flags & SurfaceCache::FLAG_USES_PARTICLE_TRAILS;
 		const bool captured = rt._resolve_captured_mm(mm_surf, captures, pending.capture_entry, pending.capture_action, pending.bake);
 		// Trail ribbons are only shaped by the vertex shader, so they can't be traced from mesh vertices.
 		if (uses_trails && !captured) {
@@ -5303,9 +5403,6 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	const bool captured = p_surface.deformed_kind == RT_PLAN_DEFORMED_CAPTURED && rt._resolve_captured_source(surf, captures, source);
 	if (captured && p_inst.mesh_instance.is_valid()) {
 		source.rest_deformed_vb = mesh_storage->mesh_instance_get_vertex_buffer(p_inst.mesh_instance, surf->surface_index);
-		if (source.rest_deformed_vb.is_valid()) {
-			source.rest_deformed_stamp = mesh_storage->mesh_instance_get_last_change(p_inst.mesh_instance, surf->surface_index);
-		}
 	}
 	if (!captured && p_inst.mesh_instance.is_valid()) {
 		source = _rt_mesh_instance_source(p_inst.mesh_instance, surf->surface_index);
@@ -5350,7 +5447,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 			// The records of a new capture, which _build_merged_mm_blas always bakes (a capture is recorded at most once a
 			// frame for an entry, in whichever view first needs it).
 			if (pending.bake.capture_offset != RT_OFFSET_NONE) {
-				_rt_copy_capture_records(*job.entry, pending.source, pending.bake, pending.uses_trails);
+				_rt_copy_capture_inputs(*job.entry, pending.mesh_surface, pending.source, pending.bake, pending.uses_trails);
 			}
 			continue;
 		}
@@ -5451,20 +5548,14 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		geom.instance_data_layout = p_instance_data.layout;
 		sources.instance_data = p_instance_data.source;
 	}
-	// A capture's hit shaders re-run vertex() from the positions it read: the mesh surface's own, the same for every
-	// instance (a MultiMesh or particle mesh has no skeleton or blend shape output). The merged triangles index all
-	// instances' copies, so the shader reads the rest corners through the first instance's triangle
-	// (gl_PrimitiveID % instance_data_primitive_divisor): without the divisor it must not read them. Trails blend a
-	// transform per vertex that the hit shader's one instance matrix cannot give; they keep the posed point.
+	// A capture's hit shaders re-run vertex() from the positions it read, copied with its records: the mesh surface's
+	// own, the same for every instance. The merged triangles index all instances' copies, so the shader reads the rest
+	// corners through the first instance's triangle (gl_PrimitiveID % instance_data_primitive_divisor): without the
+	// records' divisor it must not read them. Trails get no records, so they keep the posed point.
 	_rt_clear_rest_positions(geom, sources);
-	const uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_pending.mesh_surface);
-	if (captured_records && !p_pending.uses_trails &&
-			!(surface_format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
-		const RID rest_vb = mesh_storage->mesh_surface_get_vertex_buffer(p_pending.mesh_surface);
-		if (rest_vb.is_valid()) {
-			_rt_point_rest_positions(p_pending.mesh_surface, rest_vb, surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES,
-					mesh_vertex_count, geom, sources);
-		}
+	if (captured_records && entry.capture_rest.vertex_count == mesh_vertex_count &&
+			entry.capture_rest.offset + entry.capture_rest.bytes() <= entry.capture_records_capacity_bytes) {
+		_rt_point_rest_positions(entry.capture_records, entry.capture_records_address, entry.capture_rest, geom, sources);
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,

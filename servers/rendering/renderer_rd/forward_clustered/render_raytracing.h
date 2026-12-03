@@ -646,6 +646,18 @@ struct RTGeometrySources {
 	RID rest_vertex;
 };
 
+// The positions a capture's vertex() read, as copied with the capture into a buffer its entry owns: a held capture's
+// hit shaders re-run vertex() from these, whatever has rewritten the mesh surface or its skeleton or blend shape output
+// since. `offset` is where they start in `buffer`, `stride` 12 (float3) or 8 (UNORM16 in `aabb`, `compressed`).
+struct RTCaptureRest {
+	uint64_t offset = 0;
+	uint32_t stride = 0;
+	uint32_t vertex_count = 0;
+	bool compressed = false;
+	AABB aabb; // Surface AABB at the copy, which decodes compressed positions.
+	uint64_t bytes() const { return uint64_t(stride) * vertex_count; }
+};
+
 struct RTSurfaceData {
 	RID blas;
 	// Maps compressed positions to mesh space during the BLAS build; invalid when uncompressed.
@@ -699,10 +711,9 @@ struct RTDeformedGeometrySource {
 	RID current_vb;
 	uint32_t current_vb_offset = 0; // Byte offset of the surface's positions in `current_vb`.
 	bool captured = false; // Vertex capture output (RT_GEOM_FLAG_CAPTURED). Only `change_stamp` tells captures apart.
-	// For a capture, the skeleton or blend shape output its vertex() read, uncompressed, and that output's change stamp
-	// now. Invalid when vertex() read the mesh surface's own buffer.
+	// For a capture, the skeleton or blend shape output its vertex() read, uncompressed. Invalid when vertex() read the
+	// mesh surface's own buffer. Copied with a new capture (RTDeformedCacheEntry::capture_rest).
 	RID rest_deformed_vb;
-	uint64_t rest_deformed_stamp = 0;
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
 	RID prev_vb; // Previous-frame positions for motion vectors. Optional.
 	uint64_t change_stamp = 0; // Changes when `current_vb` contents change.
@@ -803,9 +814,18 @@ struct RTDeformedCacheEntry {
 	bool prev_pos_current = false; // prev_pos_vb already equals the positions in owned_vb_full.
 
 	RTCaptureState capture; // Vertex capture held by this entry, for captured mesh surfaces.
-	// RTDeformedGeometrySource::rest_deformed_stamp of the capture in owned_vb_full: the skeleton or blend shape output
-	// it was drawn from. While a held capture is older than that output, its rest positions are gone.
-	uint64_t capture_rest_stamp = 0;
+	// The rest positions the capture in owned_vb_full was drawn from, copied with it (RTCaptureRest).
+	RID capture_rest_buffer;
+	uint64_t capture_rest_address = 0;
+	uint32_t capture_rest_capacity = 0; // Bytes; grow-only.
+	RTCaptureRest capture_rest;
+	bool capture_rest_valid = false;
+	// The surface's attributes (UV, UV2, COLOR, CUSTOM*) its vertex() read, copied with the capture: the hit shaders
+	// re-run vertex() from these too.
+	RID capture_attr_buffer;
+	uint64_t capture_attr_address = 0;
+	uint32_t capture_attr_capacity = 0; // Bytes; grow-only.
+	bool capture_attr_valid = false;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.
@@ -929,12 +949,14 @@ struct RTMergedMMEntry {
 	// Captured entries: a copy of the instance records the capture draw read, taken in the same frame and view, so
 	// the hit shaders' MODEL_MATRIX, INSTANCE_COLOR and INSTANCE_CUSTOM are those of the captured triangles, however
 	// long the capture is held and whatever writes the live records meanwhile (a compositor effect before the trace,
-	// a compute shader through multimesh_get_buffer_rd_rid). Records at float 0, no motion vector half.
+	// a compute shader through multimesh_get_buffer_rd_rid). Records at float 0, no motion vector half; after them,
+	// at capture_rest.offset, the rest positions of the mesh surface the capture's vertex() read (RTCaptureRest).
 	RID capture_records;
 	uint64_t capture_records_address = 0;
 	uint32_t capture_records_capacity_bytes = 0;
 	uint32_t capture_records_count = 0; // Records in the copy.
 	uint32_t capture_records_layout = 0; // rt_pack_instance_data_layout of the copied records (their stride, color, custom).
+	RTCaptureRest capture_rest; // stride 0: no rest positions were copied (2D, or the prefix didn't fit).
 	bool capture_records_pending = false; // Copied for a capture whose bake has not been recorded yet.
 	bool capture_records_valid = false; // The copy describes the entry's baked triangles: set only by that bake.
 };
