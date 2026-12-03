@@ -17,9 +17,9 @@ extends Node3D
 #                      INSTANCE_COLOR read at the right offsets of the right records). Green where all hold, red where not.
 #   --case=vertex_mm_write two such MultiMeshes (custom data; transforms only) whose instance 0 record a PRE_OPAQUE
 #                      CompositorEffect rewrites through multimesh_get_buffer_rd_rid every frame, alternating its
-#                      origin by 0.2 m: after the capture read the records and before the trace. vertex() reads TIME,
-#                      so every frame is captured again. The hit shaders must read the records the capture read; one of
-#                      instance 0's two possible crests must be green.
+#                      origin by 3 m: after the capture read the records and before the trace. vertex() reads TIME,
+#                      so every frame is captured again. The hit shaders must read the records the capture read; traced,
+#                      instance 0 must show at one of its two places and at the other the frame before.
 #   --case=vertex_mm_hold three such MultiMeshes (custom data and colors; colors; transforms only, reallocated with colors
 #                      and custom data while held). From frame 20 the scheduler may update nothing
 #                      (dynamic_blas_max_operations 0), so captures are held; at frame 22 instance 1 moves onto open floor
@@ -45,7 +45,7 @@ extends Node3D
 #                      check holds, each counted: each pass's capture re-runs vertex() from its own mesh. Traced, pass
 #                      2's mesh is rewritten in PRE_OPAQUE every frame, as in vertex_mesh_preopaque.
 # Each vertex case prints the green count at the other pose's crests (held against released), to show the crests it
-# checks tell the poses apart; one of each either-or pair (an instance that moves every frame) must be green, traced.
+# checks tell the poses apart; one of each either-or pair (an object edited every frame) must be green, traced.
 # Frame --frames=<n> (default 60) prints the probe pixels; --shot=<png> also saves it; --hide=<n> hides checked object n
 # (to see its checks fail). The vertex cases assert: each
 # object's screen column must show enough green and under 1% red (the vertex case: red and blue), and a crest of
@@ -221,16 +221,17 @@ func _ready():
 			checked = [
 				_grid_multimesh(Vector3(-1.5, 0, 0), _grid_mesh(true, 0), _invariant_material(false, false, true, REC_CHECK | REC_CUSTOM), true),
 				_grid_multimesh(Vector3(1.5, 0, 0), _grid_mesh(true, 0), _invariant_material(false, false, true, REC_CHECK), false)]
-			# Instance 0 is at one of two places, alternating by frame: one of its two crests must be green (a lost
-			# instance shows neither). Instances 1 and 2 keep theirs.
+			# Instance 0 is at one of two places, alternating by frame: traced, one of its two crests must be green and the
+			# other one the frame before (a lost instance shows neither, a frozen one the same). Instances 1 and 2 keep theirs.
 			spots.remove_at(3)
 			spots.remove_at(0)
 			var effect := RecordWriter.new()
 			for g in checked:
 				var t0: Transform3D = (g as MultiMeshInstance3D).multimesh.get_instance_transform(0)
-				var up := Transform3D(t0.basis, t0.origin + Vector3(0.0, 0.2, 0.0))
-				either_spots.push_back([_crest(Transform3D(Basis(), g.position) * t0, func(px: float) -> Vector3: return _grid_rest(px), false),
-						_crest(Transform3D(Basis(), g.position) * up, func(px: float) -> Vector3: return _grid_rest(px), false)])
+				var up := Transform3D(t0.basis, t0.origin + RecordWriter.MOVE)
+				if traced:
+					alternating_spots.push_back([_crest(Transform3D(Basis(), g.position) * t0, func(px: float) -> Vector3: return _grid_rest(px), false),
+							_crest(Transform3D(Basis(), g.position) * up, func(px: float) -> Vector3: return _grid_rest(px), false)])
 				effect.multimeshes.push_back((g as MultiMeshInstance3D).multimesh.get_rid())
 				effect.strides.push_back(16 if (g as MultiMeshInstance3D).multimesh.use_custom_data else 12)
 				effect.records.push_back((g as MultiMeshInstance3D).multimesh.get_instance_transform(0))
@@ -785,7 +786,10 @@ func _process(_d):
 			failed = failed or not ok
 			if not ok:
 				out += " [neither crest of a moving instance green FAIL]"
-		for k in alternating_spots.size():
+		if alternating_before.size() != alternating_spots.size():
+			failed = true # --frames=1: no frame before to compare with
+			out += " [alternating poses need two frames FAIL]"
+		for k in mini(alternating_spots.size(), alternating_before.size()):
 			var now := _which_green(img, alternating_spots[k])
 			var ok: bool = now >= 0 and alternating_before[k] >= 0 and now != alternating_before[k]
 			failed = failed or not ok
@@ -801,7 +805,7 @@ func _process(_d):
 		get_tree().quit(1 if failed else 0)
 
 # Rewrites instance 0's record of each MultiMesh before the opaque pass, on the render thread, through the buffer RID:
-# a write the MultiMesh's own storage never sees. Odd frames move the origin up 0.2 m, even frames put it back. Both
+# a write the MultiMesh's own storage never sees. Odd frames move the origin by MOVE, even frames put it back. Both
 # halves are written when the buffer holds motion vectors (the current one is not known here).
 class RecordWriter extends CompositorEffect:
 	var multimeshes: Array[RID] = []
@@ -810,6 +814,7 @@ class RecordWriter extends CompositorEffect:
 	var origins: Array[Vector3] = [] # MultiMesh positions: custom data (stride 16) is the instance's world origin
 	var sizes: Array[int] = []
 	var count := 0
+	const MOVE := Vector3(0.0, 0.0, 3.0) # onto open floor in front of the MultiMesh, so the two places don't overlap
 
 	func _init():
 		effect_callback_type = CompositorEffect.EFFECT_CALLBACK_TYPE_PRE_OPAQUE
@@ -823,7 +828,7 @@ class RecordWriter extends CompositorEffect:
 				sizes.push_back(rd.buffer_get_data(buffer).size())
 			var t := records[i]
 			if count % 2 == 1:
-				t.origin.y += 0.2
+				t.origin += MOVE
 			var floats := PackedFloat32Array([t.basis.x.x, t.basis.y.x, t.basis.z.x, t.origin.x,
 					t.basis.x.y, t.basis.y.y, t.basis.z.y, t.origin.y,
 					t.basis.x.z, t.basis.y.z, t.basis.z.z, t.origin.z])

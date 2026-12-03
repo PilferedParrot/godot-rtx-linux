@@ -226,7 +226,8 @@ static void _rt_copy_capture_inputs(RTMergedMMEntry &r_entry, void *p_mesh_surfa
 		buffer = mesh_storage->multimesh_get_gpu_buffer(p_source.base);
 		mesh_storage->_multimesh_get_motion_vectors_offsets(p_source.base, current, previous);
 	}
-	ERR_FAIL_COND_MSG(buffer != p_bake.capture_records_buffer || current != p_bake.capture_records_offset || buffer != p_source.gpu_buffer,
+	ERR_FAIL_COND_MSG(buffer != p_bake.capture_records_buffer || current != p_bake.capture_records_offset || buffer != p_source.gpu_buffer ||
+					p_source.current_offset != current,
 			"RT: the instance records changed between a capture draw and build_tlas.");
 	RD *rd = RD::get_singleton();
 	const uint64_t record_bytes = uint64_t(p_source.stride) * sizeof(float);
