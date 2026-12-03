@@ -36,12 +36,14 @@ extends Node3D
 #                      were drawn from (the edited grids are rebuilt, which the hold leaves to their static meshes).
 #                      --release and --raster check every object at its new positions.
 #   --case=vertex_mesh_preopaque every frame a PRE_OPAQUE CompositorEffect mirrors the heights of a mesh, a compressed
-#                      mesh and a MultiMesh's mesh (mesh_surface_update_vertex_region) and the UVs of a grid whose
-#                      vertex() bends by UV.x (mesh_surface_update_attribute_region), or puts them back: after the
+#                      mesh and a MultiMesh's mesh (mesh_surface_update_vertex_region) and the UVs of a grid and of a
+#                      MultiMesh's grid whose vertex() bends by UV.x (mesh_surface_update_attribute_region), or puts
+#                      them back (a crest pair of the grid must alternate over the last two frames): after the
 #                      capture read them, before the trace. The trace must re-run vertex() from what the capture read.
 #                      Traced only.
-#   --case=vertex_particles frozen GPUParticles3D drawn with two passes of different meshes: each pass's capture re-runs
-#                      vertex() from its own mesh.
+#   --case=vertex_particles frozen GPUParticles3D drawn with two passes of different meshes, green and blue where the
+#                      check holds, each counted: each pass's capture re-runs vertex() from its own mesh. Traced, pass
+#                      2's mesh is rewritten in PRE_OPAQUE every frame, as in vertex_mesh_preopaque.
 # Each vertex case prints the green count at the other pose's crests (held against released), to show the crests it
 # checks tell the poses apart; one of each either-or pair (an instance that moves every frame) must be green, traced.
 # Frame --frames=<n> (default 60) prints the probe pixels; --shot=<png> also saves it; --hide=<n> hides checked object n
@@ -318,21 +320,24 @@ func _ready():
 			# mirrored at UV.x 3/8 (px -0.2). One of the two is green each frame, and the other the frame before.
 			var uv_crest := func(px: float) -> Vector3: return by_uv.transform * (_grid_rest(px) + Vector3(0.0, 0.25, 0.0))
 			alternating_spots.push_back([uv_crest.call(-0.6), uv_crest.call(-0.2)])
-			checked = [plain, packed, mmi, by_uv]
+			var mm_uv_mesh := _grid_mesh(true, 0)
+			var mm_uv := _grid_multimesh(Vector3(3.6, 0, 1.2), mm_uv_mesh, _invariant_material(false, false, false, 0, true), false)
+			checked = [plain, packed, mmi, by_uv, mm_uv]
 			spots.clear()
 			var effect := VertexEditor.new()
 			for mesh in [plain.mesh, packed.mesh, mm_mesh]:
 				effect.meshes.push_back(mesh.get_rid())
 				effect.prefixes.push_back(_position_prefix(mesh, false))
 				effect.mirrored.push_back(_position_prefix(mesh, true))
-			var attrs: PackedByteArray = RenderingServer.mesh_get_surface(by_uv.mesh.get_rid(), 0)["attribute_data"]
-			var flipped := attrs.duplicate()
-			assert(attrs.size() == 8 * (by_uv.mesh as ArrayMesh).surface_get_array_len(0)) # UV only, float2
-			for i in attrs.size() / 8:
-				flipped.encode_float(i * 8, 1.0 - attrs.decode_float(i * 8))
-			effect.attr_mesh = by_uv.mesh.get_rid()
-			effect.attrs = attrs
-			effect.attrs_flipped = flipped
+			for mesh: ArrayMesh in [by_uv.mesh, mm_uv_mesh]:
+				var attrs: PackedByteArray = RenderingServer.mesh_get_surface(mesh.get_rid(), 0)["attribute_data"]
+				var flipped := attrs.duplicate()
+				assert(attrs.size() == 8 * mesh.surface_get_array_len(0)) # UV only, float2
+				for i in attrs.size() / 8:
+					flipped.encode_float(i * 8, 1.0 - attrs.decode_float(i * 8))
+				effect.attr_meshes.push_back(mesh.get_rid())
+				effect.attrs.push_back(attrs)
+				effect.attrs_flipped.push_back(flipped)
 			for g in [plain, packed]:
 				either_spots.push_back([_crest(g.transform, func(px: float) -> Vector3: return _grid_rest(px), false),
 						_crest(g.transform, func(px: float) -> Vector3: return _grid_mirrored(px), false)])
@@ -838,9 +843,9 @@ class VertexEditor extends CompositorEffect:
 	var meshes: Array[RID] = []
 	var prefixes: Array[PackedByteArray] = []
 	var mirrored: Array[PackedByteArray] = []
-	var attr_mesh: RID # its attributes (UV only) are mirrored in u instead
-	var attrs: PackedByteArray
-	var attrs_flipped: PackedByteArray
+	var attr_meshes: Array[RID] = [] # their attributes (UV only) are mirrored in u instead
+	var attrs: Array[PackedByteArray] = []
+	var attrs_flipped: Array[PackedByteArray] = []
 	var count := 0
 
 	func _init():
@@ -850,5 +855,5 @@ class VertexEditor extends CompositorEffect:
 		count += 1
 		for i in meshes.size():
 			RenderingServer.mesh_surface_update_vertex_region(meshes[i], 0, 0, mirrored[i] if count % 2 == 1 else prefixes[i])
-		if attr_mesh.is_valid():
-			RenderingServer.mesh_surface_update_attribute_region(attr_mesh, 0, 0, attrs_flipped if count % 2 == 1 else attrs)
+		for i in attr_meshes.size():
+			RenderingServer.mesh_surface_update_attribute_region(attr_meshes[i], 0, 0, attrs_flipped[i] if count % 2 == 1 else attrs[i])

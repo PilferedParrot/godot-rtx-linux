@@ -43,10 +43,11 @@
 // The phases of one view, as recorded by _render_scene():
 //
 //   1. Captures and merges. _record_rt_captures() draws deformed surfaces into the capture arena. build_tlas() then
-//      copies them into their cache entries, copies the instance records a MultiMesh or particle capture read into
-//      its merged entry, and bakes MultiMesh and particle surfaces into merged buffers. Everything this phase reads
-//      and writes is bound or copied through RD, so the graph orders it: the record copy reads exactly what the
-//      capture draw read, since no write of those records is recorded between the two. Only this phase writes data
+//      copies them into their cache entries with what their vertex() read besides (the rest positions; an ordinary
+//      mesh's attributes; a MultiMesh's or particle system's instance records), and bakes MultiMesh and particle
+//      surfaces into merged buffers. Everything this phase reads and writes is bound or copied through RD, so the
+//      graph orders it: each copy reads exactly what the capture draw read, since no write of it is recorded between
+//      the two (a PRE_OPAQUE callback that writes the mesh or the records comes after). Only this phase writes data
 //      that is later read through device addresses. (Uncaptured merged MultiMeshes still read their live records for
 //      color and custom data: a pre-opaque compositor effect that writes them through multimesh_get_buffer_rd_rid()
 //      changes those before the trace, against triangles baked from the old ones.)

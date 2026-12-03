@@ -1475,8 +1475,11 @@ static void _rt_copy_deformed_capture_inputs(void *p_mesh_surface, const RTDefor
 		const uint64_t attr_bytes = rd->buffer_get_size(attributes);
 		if (attr_bytes > 0 && attr_bytes <= UINT32_MAX &&
 				_rt_ensure_capture_copy(r_entry.capture_attr_buffer, r_entry.capture_attr_address, r_entry.capture_attr_capacity, uint32_t(attr_bytes), "RT captured attributes")) {
-			ERR_FAIL_COND(rd->buffer_copy(attributes, r_entry.capture_attr_buffer, 0, 0, uint32_t(attr_bytes)) != OK);
-			r_entry.capture_attr_valid = true;
+			// A failed copy leaves the capture without attributes (it errors) and still copies the rest positions.
+			r_entry.capture_attr_valid = rd->buffer_copy(attributes, r_entry.capture_attr_buffer, 0, 0, uint32_t(attr_bytes)) == OK;
+			if (!r_entry.capture_attr_valid) {
+				ERR_PRINT_ONCE("RT: could not copy a captured surface's attributes.");
+			}
 		}
 	}
 	const bool deformed_output = p_source.rest_deformed_vb.is_valid();
@@ -1521,7 +1524,8 @@ static void _set_capture_inputs(void *p_mesh_surface, const RTDeformedGeometrySo
 		// A deformed surface is never RT_GEOM_FLAG_COMPRESSED.
 		_rt_point_rest_positions(p_entry.capture_rest_buffer, p_entry.capture_rest_address, p_entry.capture_rest, r_geometry, r_sources);
 	}
-	if (p_entry.capture_attr_valid) {
+	if (p_entry.capture_attr_valid && r_geometry.attribute_stride > 0 && p_entry.capture_attr_address != 0 &&
+			uint64_t(r_geometry.vertex_count) * r_geometry.attribute_stride <= p_entry.capture_attr_capacity) {
 		r_geometry.attribute_buffer_address = _rt_buffer_address(p_entry.capture_attr_buffer, p_entry.capture_attr_address, r_sources.attribute);
 	}
 }
@@ -1566,9 +1570,13 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	bool data_changed = layout_changed ||
 			entry.cached_change_stamp != p_source.change_stamp ||
 			entry.cached_buffer_id != buffer_id;
-	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
+	// A capture already copied this frame (another view recorded it) is reused whole: a later write to the mesh surface,
+	// a PRE_OPAQUE callback of that view say, must not rebuild it from the surface's live indices and layout. The
+	// surface counter is kept, so the next capture, which such a write makes a rebuild, rebuilds the BLAS.
+	const bool reused_capture = p_source.captured && !data_changed && entry.ptr && entry.blas_built_once;
+	bool needs_new_blas = !reused_capture && (!entry.ptr || !entry.blas_built_once || layout_changed ||
 			entry.cached_key_version != p_source.cache_version ||
-			entry.cached_surface_counter != p_source.surface_counter;
+			entry.cached_surface_counter != p_source.surface_counter);
 
 	BitField<RD::BufferCreationBits> owned_full_flags = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT |
 			RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
@@ -1650,8 +1658,10 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 
 	entry.cached_change_stamp = p_source.change_stamp;
-	entry.cached_key_version = p_source.cache_version;
-	entry.cached_surface_counter = p_source.surface_counter;
+	if (!reused_capture) {
+		entry.cached_key_version = p_source.cache_version;
+		entry.cached_surface_counter = p_source.surface_counter;
+	}
 	entry.cached_buffer_id = buffer_id;
 	entry.cached_vertex_count = vertex_count;
 	entry.cached_full_size = full_size;
