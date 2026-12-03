@@ -501,9 +501,13 @@ void main() {
 		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 			vec3 fog_color = scene_data_block.data.fog_light_color;
 
-			if (!background_color && scene_data_block.data.fog_aerial_perspective > 0.0) {
-				vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
-				sky_fog *= scene_data_block.data.IBL_exposure_normalization;
+			if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+				// With a plain-colour background the raster's fog-only sky pass takes the clear colour as its sky.
+				vec3 sky_fog = sky_color;
+				if (!background_color) {
+					sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
+					sky_fog *= scene_data_block.data.IBL_exposure_normalization;
+				}
 				fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
 			}
 
