@@ -92,7 +92,9 @@ rt_frag_coord = vec4(rt_pass_pixel, 0.0, 1.0);
 
 // A merged MultiMesh BLAS holds every instance in the MultiMesh's own space, so gl_ObjectToWorldEXT
 // is the node transform alone. The rasterizer's MODEL_MATRIX is node * instance and its VERTEX is in
-// the instance's space: restore both from the instance's 3x4 transform, at float 0 of its record.
+// the instance's space: restore both from the instance's 3x4 transform, at float 0 of its record. An instance
+// flattened to zero scale on an axis has no inverse; it keeps the MultiMesh's space (and no rest position).
+bool rt_mm_space = false;
 if (rt_geom.instance_data_primitive_divisor != 0u && rt_geom.instance_data_address != 0ul) {
 	uint rt_mm_instance = uint(gl_PrimitiveID) / rt_geom.instance_data_primitive_divisor;
 	uint rt_mm_stride = rt_geom.instance_data_layout & 0xffu;
@@ -103,13 +105,16 @@ if (rt_geom.instance_data_primitive_divisor != 0u && rt_geom.instance_data_addre
 				vec4(rt_mm.v[4], rt_mm.v[5], rt_mm.v[6], rt_mm.v[7]),
 				vec4(rt_mm.v[8], rt_mm.v[9], rt_mm.v[10], rt_mm.v[11]),
 				vec4(0.0, 0.0, 0.0, 1.0)));
-		mat4 rt_mm_inv = inverse(rt_mm_xform);
-		read_model_matrix = read_model_matrix * rt_mm_xform;
-		model_normal_matrix = mat3(read_model_matrix);
-		vertex = (rt_mm_inv * vec4(vertex, 1.0)).xyz;
-		normal = transpose(mat3(rt_mm_xform)) * normal;
-		tangent = mat3(rt_mm_inv) * tangent;
-		binormal = mat3(rt_mm_inv) * binormal;
+		if (abs(determinant(mat3(rt_mm_xform))) > 1e-30) {
+			rt_mm_space = true;
+			mat4 rt_mm_inv = inverse(rt_mm_xform);
+			read_model_matrix = read_model_matrix * rt_mm_xform;
+			model_normal_matrix = mat3(read_model_matrix);
+			vertex = (rt_mm_inv * vec4(vertex, 1.0)).xyz;
+			normal = transpose(mat3(rt_mm_xform)) * normal;
+			tangent = mat3(rt_mm_inv) * tangent;
+			binormal = mat3(rt_mm_inv) * binormal;
+		}
 	}
 }
 
@@ -126,7 +131,8 @@ vec3 rt_captured_vertex = vertex;
 vec3 rt_captured_normal = normal;
 vec3 rt_captured_tangent = tangent;
 vec3 rt_captured_binormal = binormal;
-if (rt_has_rest) {
+// A merged MultiMesh's rest corners are in an instance's space: only once that space is restored above.
+if (rt_has_rest && (rt_geom.instance_data_primitive_divisor == 0u || rt_mm_space)) {
 	vec2 rt_rest_attribs = attribs + (rt_pass == 0 ? rt_dattribsdx : (rt_pass == 1 ? rt_dattribsdy : vec2(0.0)));
 	vec3 rt_rest_bary = vec3(1.0 - rt_rest_attribs.x - rt_rest_attribs.y, rt_rest_attribs.x, rt_rest_attribs.y);
 	vertex = rt_rest_bary.x * rt_rest_p0 + rt_rest_bary.y * rt_rest_p1 + rt_rest_bary.z * rt_rest_p2;

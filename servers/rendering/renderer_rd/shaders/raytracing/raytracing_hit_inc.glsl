@@ -101,7 +101,8 @@ vec3 rt_rest_vertex_object_pos(in GeometryData geom, uint64_t p_rest_address, ui
 }
 
 // The object-space corners vertex() read for a triangle of captured geometry, before it moved them. False when the
-// geometry keeps no rest positions.
+// geometry keeps no rest positions. A merged MultiMesh keeps one instance's: its triangles index every instance's copy
+// (offset by instance * vertex count), so its rest corners are read through the first instance's same triangle.
 bool rt_rest_triangle_corners(in GeometryData geom, uint p_primitive_id, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2) {
 	r_p0 = vec3(0.0);
 	r_p1 = vec3(0.0);
@@ -110,10 +111,16 @@ bool rt_rest_triangle_corners(in GeometryData geom, uint p_primitive_id, out vec
 	if (rest_address == 0ul || geom.rest_position_stride < 8u) {
 		return false;
 	}
+	uint rest_primitive = p_primitive_id;
+	uint rest_vertices = geom.vertex_count;
+	if (geom.instance_data_primitive_divisor != 0u) {
+		rest_primitive = p_primitive_id % geom.instance_data_primitive_divisor;
+		rest_vertices = geom.vertex_count / max(geom.primitive_count / geom.instance_data_primitive_divisor, 1u);
+	}
 	uint i0, i1, i2;
-	get_triangle_indices_ex(geom, p_primitive_id, i0, i1, i2);
+	get_triangle_indices_ex(geom, rest_primitive, i0, i1, i2);
 	// The mesh's indices are not range-checked where it is made: one past its own vertices reads past the rest buffer.
-	if (max(i0, max(i1, i2)) >= geom.vertex_count) {
+	if (max(i0, max(i1, i2)) >= rest_vertices) {
 		return false;
 	}
 	r_p0 = rt_rest_vertex_object_pos(geom, rest_address, i0);

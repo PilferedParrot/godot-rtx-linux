@@ -246,6 +246,8 @@ private:
 		uint32_t motion_vectors_current_offset = 0;
 		uint32_t motion_vectors_previous_offset = 0;
 		uint64_t motion_vectors_last_change = -1;
+		uint64_t records_version = 0; // Bumped at every GPU write of the instance records (with or without motion vectors).
+		mutable bool buffer_rd_exposed = false; // multimesh_get_buffer_rd_rid() handed this buffer out: anyone may write it.
 		uint32_t stride_cache = 0;
 		uint32_t color_offset_cache = 0;
 		uint32_t custom_data_offset_cache = 0;
@@ -852,6 +854,19 @@ public:
 	_FORCE_INLINE_ uint64_t multimesh_get_last_change(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
 		return mm ? mm->motion_vectors_last_change : (uint64_t)-1;
+	}
+
+	// Changes whenever this storage writes the instance records to the GPU buffer; multimesh_get_last_change only moves
+	// with motion vectors. Writes by others through multimesh_get_buffer_rd_rid() are not seen: see the next one.
+	_FORCE_INLINE_ uint64_t multimesh_get_records_version(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm ? mm->records_version : (uint64_t)-1;
+	}
+
+	// multimesh_get_buffer_rd_rid() handed the buffer out, so a compute shader may write its records unseen.
+	_FORCE_INLINE_ bool multimesh_is_buffer_rd_exposed(RID p_multimesh) const {
+		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		return mm && mm->buffer_rd_exposed;
 	}
 
 	_FORCE_INLINE_ RID multimesh_get_gpu_buffer(RID p_multimesh) const {

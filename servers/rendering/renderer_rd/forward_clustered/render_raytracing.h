@@ -850,7 +850,8 @@ struct RTInstanceSource {
 	uint32_t color_offset = UINT32_MAX; // Float offset of the instance color in a record; UINT32_MAX without colors.
 	uint32_t custom_offset = UINT32_MAX; // Float offset of INSTANCE_CUSTOM in a record; UINT32_MAX without custom data.
 	uint32_t trail_steps = 1; // Records per particle of a particle system with trails; particle_trails shaders read them all.
-	uint64_t last_change = 0; // Changes whenever the records do.
+	uint64_t last_change = 0; // Changes whenever the records do, as far as storage sees.
+	bool records_unseen = false; // A MultiMesh whose buffer RID was handed out: records may change without last_change.
 	Vector3 dead_position; // Node-space point dead particles collapse to; keeps BLAS bounds near the emitter.
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.

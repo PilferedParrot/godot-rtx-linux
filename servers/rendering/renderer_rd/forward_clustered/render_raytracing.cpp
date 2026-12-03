@@ -292,7 +292,10 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	mesh_storage->_multimesh_get_motion_vectors_offsets(p_multimesh, r_source.current_offset, r_source.prev_offset);
 	r_source.color_offset = mesh_storage->multimesh_uses_colors(p_multimesh) ? mesh_storage->multimesh_get_color_offset(p_multimesh) : UINT32_MAX;
 	r_source.custom_offset = mesh_storage->multimesh_uses_custom_data(p_multimesh) ? mesh_storage->multimesh_get_custom_data_offset(p_multimesh) : UINT32_MAX;
-	r_source.last_change = mesh_storage->multimesh_get_last_change(p_multimesh);
+	// The records version, not multimesh_get_last_change: that one moves only with motion vectors, so without them a
+	// merged bake missed new transforms and a held capture's check below could not see them change.
+	r_source.last_change = mesh_storage->multimesh_get_records_version(p_multimesh);
+	r_source.records_unseen = mesh_storage->multimesh_is_buffer_rd_exposed(p_multimesh);
 	return r_source.count > 0;
 }
 
@@ -4408,6 +4411,7 @@ private:
 		RTMMSurfaceKey billboard_key;
 		RTMergeBakeInputs bake;
 		RID capture_entry; // Merged entry holding the surface's capture when bake.captured.
+		bool uses_trails = false; // A particle_trails shader draws the records of every trail step (source.trail_steps is 1 by then).
 		RTSchedulerAction capture_action = RT_SCHEDULER_HOLD; // Picked by prepare_vertex_captures when bake.captured.
 		AABB aabb; // World-space instance bounds, for scheduling.
 		RS::RTBlasUpdate blas_update = RS::RT_BLAS_UPDATE_AUTO; // Resolved against the shader, for scheduling.
@@ -4529,7 +4533,7 @@ private:
 
 	void _upload_merge_billboards();
 	void _resolve_merged_jobs(LocalVector<MergedJob> &r_jobs);
-	bool _resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data);
+	bool _resolve_instance_data(const RTInstanceSource &p_source, bool p_with_transform, MMInstanceData &r_data);
 	bool _add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list);
 	void _add_expanded_mm_surface(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
 
@@ -4645,7 +4649,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	for (uint32_t i = 0; i < pending_mm_surfaces.size(); i++) {
 		const PendingMMSurface &pending = pending_mm_surfaces[i];
 		MMInstanceData instance_data;
-		if (!_resolve_instance_data(pending.source, instance_data)) {
+		if (!_resolve_instance_data(pending.source, pending.bake.captured, instance_data)) {
 			continue;
 		}
 		const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
@@ -4876,6 +4880,7 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			continue;
 		}
 		pending.source = _rt_drawn_instances(source, uses_trails);
+		pending.uses_trails = uses_trails;
 		pending.mm_surf = mm_surf;
 		pending.mesh_surface = mm_surf->surface;
 		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index;
@@ -5310,10 +5315,13 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 }
 
 // Resolves the per-instance data of p_source. False when the data is unusable.
-bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data) {
+// p_with_transform: the records are needed for their transform alone, for a capture whose hit shaders re-run vertex() in
+// the instance's space (raytracing_custom_fragment_inc.glsl), even without color or custom data.
+bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, bool p_with_transform, MMInstanceData &r_data) {
 	r_data.stride_bytes = p_source.stride * sizeof(float);
 	r_data.layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
-	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX) {
+	const bool transform_usable = p_with_transform && p_source.stride >= 12 && p_source.stride <= 0xFF;
+	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX && !transform_usable) {
 		return true;
 	}
 	ERR_FAIL_COND_V(!p_source.gpu_buffer.is_valid(), false);
@@ -5340,11 +5348,42 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 
 	RT_GeometryData geom = merged_sd.geometry;
 	RTGeometrySources sources = merged_sd.sources;
-	if (p_instance_data.address != 0) {
+	// The hit shader finds a triangle's instance as gl_PrimitiveID / (triangles a copy): only whole triangle lists merge
+	// into whole per-instance blocks. Without them it would read past the instance records, so it gets none.
+	const uint32_t mesh_vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_pending.mesh_surface);
+	const uint32_t mesh_index_count = mesh_storage->mesh_surface_get_index_count(p_pending.mesh_surface, 0);
+	const bool mesh_indexed = mesh_storage->mesh_surface_get_index_buffer(p_pending.mesh_surface, 0).is_valid() && mesh_index_count > 0;
+	const uint32_t copy_triangles = (mesh_indexed ? mesh_index_count : mesh_vertex_count) / 3;
+	const bool whole_blocks = p_pending.source.count > 0 && copy_triangles > 0 &&
+			(mesh_indexed ? mesh_index_count : mesh_vertex_count) % 3 == 0 &&
+			uint64_t(merged_sd.geometry.primitive_count) == uint64_t(copy_triangles) * p_pending.source.count;
+	// Records taken for the transform alone (a capture without colors or custom data) are this frame's: they describe
+	// the captured triangles only when the capture is as new as the records and nothing else writes them.
+	const bool transform_only = p_pending.source.color_offset == UINT32_MAX && p_pending.source.custom_offset == UINT32_MAX;
+	const bool records_match_capture = p_pending.bake.captured && !p_pending.source.records_unseen &&
+			p_job.entry->cached_mm_last_change == p_pending.source.last_change;
+	if (p_instance_data.address != 0 && whole_blocks && (!transform_only || records_match_capture)) {
 		geom.instance_data_address = p_instance_data.address;
-		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / p_pending.source.count;
+		geom.instance_data_primitive_divisor = copy_triangles;
 		geom.instance_data_layout = p_instance_data.layout;
 		sources.instance_data = p_instance_data.source;
+	}
+	// A capture's hit shaders re-run vertex() from the positions it read: the mesh surface's own, the same for every
+	// instance (a MultiMesh or particle mesh has no skeleton or blend shape output). The merged triangles index all
+	// instances' copies, so the shader reads the rest corners through the first instance's triangle
+	// (gl_PrimitiveID % instance_data_primitive_divisor): without the divisor it must not read them. Trails blend a
+	// transform per vertex that the hit shader's one instance matrix cannot give; they keep the posed point. So does a
+	// held capture whose instance records changed since it was baked: the hit shader reads this frame's transforms; and a
+	// MultiMesh whose records others may write unseen (its buffer RID handed out), where that cannot be told.
+	_rt_clear_rest_positions(geom, sources);
+	const uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_pending.mesh_surface);
+	if (records_match_capture && geom.instance_data_primitive_divisor != 0 && !p_pending.uses_trails &&
+			!(surface_format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
+		const RID rest_vb = mesh_storage->mesh_surface_get_vertex_buffer(p_pending.mesh_surface);
+		if (rest_vb.is_valid()) {
+			_rt_point_rest_positions(p_pending.mesh_surface, rest_vb, surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES,
+					mesh_vertex_count, geom, sources);
+		}
 	}
 	const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, merged_sd.blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 	_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
