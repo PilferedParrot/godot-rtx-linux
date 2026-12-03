@@ -190,7 +190,8 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
   no longer pairs other positions, UVs, `MODEL_MATRIX`, `INSTANCE_COLOR` or `INSTANCE_CUSTOM` with the held
   triangles. Particle trails keep the posed point and get no instance records. `misc/pathtracing_checks/correctness
   --case=vertex|vertex_mesh|vertex_mm|vertex_mm_write|vertex_mm_hold|vertex_mesh_edit|vertex_mesh_preopaque|
-  vertex_particles` assert (exit code 1 on failure) and pass traced and raster on an RTX 3060 Ti.
+  vertex_particles` assert (exit code 1 on failure) and pass on an RTX 3060 Ti, traced and (but for
+  `vertex_mesh_preopaque`, whose edit falls between raster's depth prepass and opaque pass) raster.
 - Wayland: an exit could hang forever, the events thread polling a socket that the shutdown roundtrip had already
   drained (3 of about 73 runs of the correctness harness under a headless compositor; none in 160 after). It now checks for shutdown
   once it is a reader, before it polls.
