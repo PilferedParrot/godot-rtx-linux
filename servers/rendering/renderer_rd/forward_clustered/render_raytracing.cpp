@@ -1503,17 +1503,19 @@ static void _rt_copy_deformed_capture_inputs(void *p_mesh_surface, const RTDefor
 static void _set_capture_inputs(void *p_mesh_surface, const RTDeformedGeometrySource &p_source, const RTDeformedCacheEntry &p_entry,
 		RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
 	_rt_clear_rest_positions(r_geometry, r_sources);
-	if (!p_source.captured || !p_entry.capture_attr_valid) {
-		// The surface's own attributes, as the BLAS build set them.
+	if (!p_source.captured) {
+		// The surface's own attributes, as the BLAS build set them (it may have been captured before).
 		const RID attributes = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_attribute_buffer(p_mesh_surface);
 		r_geometry.attribute_buffer_address = attributes.is_valid() ? _rt_buffer_address(attributes, r_sources.attribute) : 0;
 		if (!attributes.is_valid()) {
 			r_sources.attribute = RID();
 		}
-	}
-	if (!p_source.captured) {
 		return;
 	}
+	// A capture reads only what was copied with it: without its attribute copy (none, or the copy failed and said so)
+	// its hit shaders get no attributes rather than ones its vertex() did not read.
+	r_geometry.attribute_buffer_address = 0;
+	r_sources.attribute = RID();
 	if (p_entry.capture_rest_valid && p_entry.capture_rest.vertex_count == r_geometry.vertex_count &&
 			p_entry.capture_rest.bytes() <= p_entry.capture_rest_capacity) {
 		// A deformed surface is never RT_GEOM_FLAG_COMPRESSED.

@@ -63,6 +63,11 @@ var bad_blue := false
 var release := false # vertex_mm_hold: lift the hold again
 var moved_spots: Array[Vector3] = []
 var either_spots: Array = [] # pairs of world points: one of each pair must be green
+var checked_channel: Array[int] = [] # per checked object: the channel of a pixel that passes (default green)
+# Pairs of world points of which exactly one is green, and the other one the frame before: an edit that alternates
+# every frame was rendered in both states.
+var alternating_spots: Array = []
+var alternating_before: Array[int] = []
 var edit_meshes: Array[ArrayMesh] = [] # vertex_mesh_edit: the meshes whose positions are rewritten
 var edit_blend: MeshInstance3D
 var edit_skeleton: Skeleton3D
@@ -308,7 +313,11 @@ func _ready():
 			var mm_mesh := _grid_mesh(true, 0)
 			var mmi := _grid_multimesh(Vector3(2.0, 0, 0), mm_mesh, m, false)
 			# Its UVs mirrored instead (surface_update_attribute_region): vertex() bends it by UV.x.
-			var by_uv := _mesh_at(_grid_mesh(true, 0), Vector3(-0.5, 0.6, 1.4), _invariant_material(false, false, false, 0, true))
+			var by_uv := _mesh_at(_grid_mesh(true, 0), Vector3(0.6, 0.6, 2.0), _invariant_material(false, false, false, 0, true))
+			# Its bend is sin(4 pi UV.x), which mirroring UV.x negates: a crest at UV.x 1/8 (px -0.6), or with the UVs
+			# mirrored at UV.x 3/8 (px -0.2). One of the two is green each frame, and the other the frame before.
+			var uv_crest := func(px: float) -> Vector3: return by_uv.transform * (_grid_rest(px) + Vector3(0.0, 0.25, 0.0))
+			alternating_spots.push_back([uv_crest.call(-0.6), uv_crest.call(-0.2)])
 			checked = [plain, packed, mmi, by_uv]
 			spots.clear()
 			var effect := VertexEditor.new()
@@ -351,13 +360,27 @@ func _ready():
 			pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 			pm.emission_box_extents = Vector3(2.0, 0.3, 1.0)
 			p.process_material = pm
+			# Pass 1 shows green where the check holds, pass 2 blue; each must show. Pass 2's mesh is rewritten every frame
+			# in PRE_OPAQUE (heights mirrored, or put back), after the capture read it and before the trace.
 			p.draw_passes = 2
-			p.draw_pass_1 = _grid_mesh(true, 0)
-			p.draw_pass_2 = _lifted(_grid_mesh(false, 0), Vector3(0.0, 0.8, -0.3))
-			p.material_override = _invariant_material(false)
+			var pass1 := _grid_mesh(true, 0)
+			pass1.surface_set_material(0, _invariant_material(false))
+			var pass2 := _lifted(_grid_mesh(false, 0), Vector3(0.0, 0.8, -0.3))
+			pass2.surface_set_material(0, _invariant_material(false, false, false, 0, false, true))
+			p.draw_pass_1 = pass1
+			p.draw_pass_2 = pass2
 			p.position = Vector3(0, 0.3, -0.5)
 			add_child(p)
-			checked = [p]
+			checked = [p, p]
+			checked_channel = [1, 2]
+			# Raster draws its depth prepass before the edit and its opaque pass after: traced only.
+			if traced:
+				var effect := VertexEditor.new()
+				effect.meshes.push_back(pass2.get_rid())
+				effect.prefixes.push_back(_position_prefix(pass2, false))
+				effect.mirrored.push_back(_position_prefix(pass2, true))
+				cam.compositor = Compositor.new()
+				cam.compositor.compositor_effects = [effect]
 
 # vertex() bends the surface; posed_world is the bent point in world space. Where the tracer re-runs vertex() from the
 # wrong point (the bent one, another vertex, the wrong instance matrix), posed_world misses the point being shaded.
@@ -371,7 +394,8 @@ const REC_CHECK := 1
 const REC_CUSTOM := 2
 const REC_COLOR := 4
 # uv_bend: the bend follows UV.x instead of the position, so vertex() reads the surface's attributes.
-func _invariant_material(discard_bad: bool, world_coords := false, uses_time := false, records := 0, uv_bend := false) -> ShaderMaterial:
+# ok_blue: blue where the check holds instead of green (a second object in the same columns).
+func _invariant_material(discard_bad: bool, world_coords := false, uses_time := false, records := 0, uv_bend := false, ok_blue := false) -> ShaderMaterial:
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
 render_mode unshaded, cull_disabled%s;
@@ -388,7 +412,7 @@ void fragment() {
 	float slope = fwidth(posed_world.x) + fwidth(posed_world.z);
 	bool ok = distance(shaded_world, posed_world) < 0.03 && slope > 1e-5 && records_ok > 0.5;
 	%s
-	ALBEDO = ok ? vec3(0.1, 0.8, 0.1) : vec3(0.9, 0.1, 0.1);
+	ALBEDO = ok ? %s : vec3(0.9, 0.1, 0.1);
 }
 """ % [", world_vertex_coords" if world_coords else "",
 			"""vec3 origin = MODEL_MATRIX[3].xyz;
@@ -398,10 +422,11 @@ void fragment() {
 	bool color_none = COLOR == vec4(1.0);
 	records_ok = %s && %s ? 1.0 : 0.0;""" % ["custom_ok" if records & REC_CUSTOM else "custom_none", "color_ok" if records & REC_COLOR else "color_none"]
 			if records else "",
-			"UV.x * 9.6" if uv_bend else "VERTEX.x * 6.0 + VERTEX.z * 2.0",
+			"UV.x * 12.566371" if uv_bend else "VERTEX.x * 6.0 + VERTEX.z * 2.0",
 			" + 0.0 * TIME" if uses_time else "",
 			"VERTEX" if world_coords else "(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz",
-			"if (!ok) { discard; }" if discard_bad else ""]
+			"if (!ok) { discard; }" if discard_bad else "",
+			"vec3(0.1, 0.1, 0.8)" if ok_blue else "vec3(0.1, 0.8, 0.1)"]
 	var m := ShaderMaterial.new()
 	m.shader = sh
 	return m
@@ -617,6 +642,12 @@ func _columns_of(g: GeometryInstance3D, width: int) -> Vector2i:
 		hi = max(hi, x)
 	return Vector2i(clampi(int(lo), 0, width), clampi(int(hi), 0, width))
 
+# Which of the pair's two world points is green (the other not): 0 or 1, else -1.
+func _which_green(img: Image, pair: Array) -> int:
+	var a := _green_around(img, cam.unproject_position(pair[0])) >= 8
+	var b := _green_around(img, cam.unproject_position(pair[1])) >= 8
+	return 0 if a and not b else (1 if b and not a else -1)
+
 # Green pixels in the 5 x 5 square around c.
 static func _green_around(img: Image, c: Vector2) -> int:
 	var green := 0
@@ -703,6 +734,10 @@ func _process(_d):
 			ProjectSettings.set_setting("rendering/pathtracing/dynamic_blas_max_operations", 2000)
 	if frames == 1 and hide >= 0 and hide < checked.size():
 		checked[hide].visible = false
+	if frames == want - 1 and not alternating_spots.is_empty():
+		var before := get_viewport().get_texture().get_image()
+		for pair in alternating_spots:
+			alternating_before.push_back(_which_green(before, pair))
 	if frames == want:
 		var img := get_viewport().get_texture().get_image()
 		if shot != "":
@@ -713,14 +748,16 @@ func _process(_d):
 			out += " (%.3f %.3f %.3f)" % [c.r, c.g, c.b]
 		var failed := false
 		# Objects can share columns; each column range is judged on its own, so neighbours must not be red either.
-		for g in checked:
+		for gi in checked.size():
+			var g := checked[gi]
+			var ch: int = checked_channel[gi] if gi < checked_channel.size() else 1
 			var col := _columns_of(g, img.get_width())
 			var green := 0
 			var bad := 0
 			for y in img.get_height():
 				for x in range(col.x, col.y):
 					var c := img.get_pixel(x, y)
-					if _is_class(c, 1):
+					if _is_class(c, ch):
 						green += 1
 					elif _is_class(c, 0) or (bad_blue and _is_class(c, 2)):
 						bad += 1
@@ -743,6 +780,11 @@ func _process(_d):
 			failed = failed or not ok
 			if not ok:
 				out += " [neither crest of a moving instance green FAIL]"
+		for k in alternating_spots.size():
+			var now := _which_green(img, alternating_spots[k])
+			var ok: bool = now >= 0 and alternating_before[k] >= 0 and now != alternating_before[k]
+			failed = failed or not ok
+			out += " [alternating pose %d then %d %s]" % [alternating_before[k], now, "ok" if ok else "FAIL"]
 		if not opposite_spots.is_empty():
 			out += " [other pose's crests green:"
 			for p in opposite_spots:
