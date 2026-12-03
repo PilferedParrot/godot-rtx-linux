@@ -796,6 +796,14 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+	if (get_total_bounces(ps.packed_bounces_flags) > 0u && !is_singular_path(ps.packed_bounces_flags)) {
+		// Past the first rough bounce the albedo is clamped to 1. The rasterizer never asks for it: an ALBEDO over 1 is
+		// only a brighter pixel there. Here a surface lighting another with one makes light, and a shader can return
+		// one without meaning to: a contrast curve tuned on filtered texels (pow(texel / mean, 9) on a road) reads the
+		// finest mip at a rough bounce, which has no footprint, and returned reflectances of 70 that lit a car's paint
+		// ten times over. This bounds the albedo only; the material model's own small excess (Burley diffuse) stays.
+		m.albedo = clamp(m.albedo, vec3(0.0), vec3(1.0));
+	}
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
 
