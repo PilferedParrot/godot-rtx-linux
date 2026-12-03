@@ -13,6 +13,16 @@ extends Node3D
 #                      transforms only, compressed with transforms only, and one that discards where the check fails,
 #                      for any-hit): vertex() bends each, and a varying of the bent point in world space must land on
 #                      the point being shaded, with a non-zero screen derivative. Green where it does, red where not.
+#   --case=vertex_mm_write two such MultiMeshes (custom data; transforms only) whose instance 0 record a PRE_OPAQUE
+#                      CompositorEffect rewrites through multimesh_get_buffer_rd_rid every frame, alternating its
+#                      origin by 0.2 m: after the capture read the records and before the trace. vertex() reads TIME,
+#                      so every frame is captured again. The hit shaders must read the records the capture read.
+#   --case=vertex_mm_hold three such MultiMeshes (custom data; transforms only; transforms only, reallocated with custom
+#                      data while held). From frame 20 the scheduler may update nothing (dynamic_blas_max_operations 0),
+#                      so captures are held; at frame 22 instance 1 moves 0.4 m and takes new custom data, and the third
+#                      MultiMesh's records change shape. Checked at frame 40: the held triangles with their own records
+#                      (crests where they were). --release lifts the budget at frame 41 and checks at frame 70 instead:
+#                      crests where instance 1 went. --raster has no hold and checks the moved crests at once.
 # Frame --frames=<n> (default 60) prints the probe pixels; --shot=<png> also saves it; --hide=<n> hides checked object n
 # (to see its checks fail). The vertex cases assert: each
 # object's screen column must show enough green and under 1% red (the vertex case: red and blue), and a crest of
@@ -29,6 +39,8 @@ var cam: Camera3D
 var hide := -1
 var min_green := 300
 var bad_blue := false
+var release := false # vertex_mm_hold: lift the hold again
+var moved_spots: Array[Vector3] = []
 
 func _ready():
 	var args := OS.get_cmdline_user_args()
@@ -167,18 +179,53 @@ func _ready():
 				_grid_multimesh(Vector3(-1.0, 0, 0), _grid_mesh(false, 0), m, false),
 				_grid_multimesh(Vector3(1.0, 0, 0), _grid_mesh(true, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES), m, false),
 				_grid_multimesh(Vector3(3.0, 0, 0), _grid_mesh(true, 0), _invariant_material(true), false)]
+		"vertex_mm_write":
+			cam.position = Vector3(0, 4.0, 6.5)
+			cam.look_at(Vector3(0, 0.6, -1.5))
+			var m := _invariant_material(false, false, true)
+			var spots_before := spots.size()
+			checked = [
+				_grid_multimesh(Vector3(-1.5, 0, 0), _grid_mesh(true, 0), m, true),
+				_grid_multimesh(Vector3(1.5, 0, 0), _grid_mesh(true, 0), m, false)]
+			# Instance 0 moves every frame: no crest of it can be placed. The column checks still see a mismatch as red.
+			spots.resize(spots_before)
+			var effect := RecordWriter.new()
+			for g in checked:
+				effect.multimeshes.push_back((g as MultiMeshInstance3D).multimesh.get_rid())
+				effect.strides.push_back(16 if (g as MultiMeshInstance3D).multimesh.use_custom_data else 12)
+				effect.records.push_back((g as MultiMeshInstance3D).multimesh.get_instance_transform(0))
+			cam.compositor = Compositor.new()
+			cam.compositor.compositor_effects = [effect]
+		"vertex_mm_hold":
+			cam.position = Vector3(0, 4.0, 6.5)
+			cam.look_at(Vector3(0, 0.6, -1.5))
+			var m := _invariant_material(false)
+			checked = [
+				_grid_multimesh(Vector3(-2.0, 0, 0), _grid_mesh(true, 0), m, true),
+				_grid_multimesh(Vector3(0.0, 0, 0), _grid_mesh(true, 0), m, false),
+				_grid_multimesh(Vector3(2.0, 0, 0), _grid_mesh(true, 0), m, false)]
+			release = args.has("--release")
+			if release:
+				want = 70
+			moved_spots = spots.duplicate()
+			for k in checked.size():
+				var mm: MultiMesh = (checked[k] as MultiMeshInstance3D).multimesh
+				moved_spots[k * 3 + 1] = _crest(Transform3D(Basis(), checked[k].position) * _hold_moved(mm.get_instance_transform(1)),
+						func(px: float) -> Vector3: return _grid_rest(px), false)
+			if not env.get("pathtracing_enabled") or release:
+				spots = moved_spots
 
 # vertex() bends the surface; posed_world is the bent point in world space. Where the tracer re-runs vertex() from the
 # wrong point (the bent one, another vertex, the wrong instance matrix), posed_world misses the point being shaded.
 # A zero derivative of it means the neighbour passes re-ran vertex() at the centre point.
 # world_coords: render_mode world_vertex_coords, VERTEX is in world space going in, and the bend follows world x and z.
-func _invariant_material(discard_bad: bool, world_coords := false) -> ShaderMaterial:
+func _invariant_material(discard_bad: bool, world_coords := false, uses_time := false) -> ShaderMaterial:
 	var sh := Shader.new()
 	sh.code = """shader_type spatial;
 render_mode unshaded, cull_disabled%s;
 varying vec3 posed_world;
 void vertex() {
-	VERTEX.y += 0.25 * sin(VERTEX.x * 6.0 + VERTEX.z * 2.0);
+	VERTEX.y += 0.25 * sin(VERTEX.x * 6.0 + VERTEX.z * 2.0)%s;
 	posed_world = %s;
 }
 void fragment() {
@@ -188,7 +235,8 @@ void fragment() {
 	%s
 	ALBEDO = ok ? vec3(0.1, 0.8, 0.1) : vec3(0.9, 0.1, 0.1);
 }
-""" % [", world_vertex_coords" if world_coords else "", "VERTEX" if world_coords else "(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz",
+""" % [", world_vertex_coords" if world_coords else "", " + 0.0 * TIME" if uses_time else "",
+			"VERTEX" if world_coords else "(MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz",
 			"if (!ok) { discard; }" if discard_bad else ""]
 	var m := ShaderMaterial.new()
 	m.shader = sh
@@ -339,8 +387,36 @@ func _box(p: Vector3, m: Material) -> MeshInstance3D:
 	add_child(b)
 	return b
 
+static func _hold_moved(t: Transform3D) -> Transform3D:
+	return Transform3D(t.basis, t.origin + Vector3(0.4, 0.0, 0.0))
+
 func _process(_d):
 	frames += 1
+	if which == "vertex_mm_hold":
+		if frames == 20:
+			ProjectSettings.set_setting("rendering/pathtracing/dynamic_blas_max_operations", 0)
+		if frames == 22:
+			for k in checked.size():
+				var mm: MultiMesh = (checked[k] as MultiMeshInstance3D).multimesh
+				var xforms: Array[Transform3D] = []
+				for i in 3:
+					xforms.push_back(mm.get_instance_transform(i))
+				xforms[1] = _hold_moved(xforms[1])
+				if k == 2:
+					# Records 12 -> 16 floats with the same instance count, behind the resource's back.
+					RenderingServer.multimesh_allocate_data(mm.get_rid(), 3, RenderingServer.MULTIMESH_TRANSFORM_3D, false, true)
+					var buf := PackedFloat32Array()
+					for i in 3:
+						var t := xforms[i]
+						buf.append_array([t.basis.x.x, t.basis.y.x, t.basis.z.x, t.origin.x, t.basis.x.y, t.basis.y.y, t.basis.z.y, t.origin.y,
+								t.basis.x.z, t.basis.y.z, t.basis.z.z, t.origin.z, 2.0, 0.0, 0.0, 1.0])
+					RenderingServer.multimesh_set_buffer(mm.get_rid(), buf)
+				else:
+					mm.set_instance_transform(1, xforms[1])
+					if mm.use_custom_data:
+						mm.set_instance_custom_data(1, Color(5, 0, 0, 1))
+		if release and frames == 41:
+			ProjectSettings.set_setting("rendering/pathtracing/dynamic_blas_max_operations", 2000)
 	if frames == 1 and hide >= 0 and hide < checked.size():
 		checked[hide].visible = false
 	if frames == want:
@@ -384,3 +460,35 @@ func _process(_d):
 			out += " [%d crests checked]" % spots.size()
 		print(out)
 		get_tree().quit(1 if failed else 0)
+
+# Rewrites instance 0's record of each MultiMesh before the opaque pass, on the render thread, through the buffer RID:
+# a write the MultiMesh's own storage never sees. Odd frames move the origin up 0.2 m, even frames put it back. Both
+# halves are written when the buffer holds motion vectors (the current one is not known here).
+class RecordWriter extends CompositorEffect:
+	var multimeshes: Array[RID] = []
+	var strides: Array[int] = []
+	var records: Array[Transform3D] = []
+	var sizes: Array[int] = []
+	var count := 0
+
+	func _init():
+		effect_callback_type = CompositorEffect.EFFECT_CALLBACK_TYPE_PRE_OPAQUE
+
+	func _render_callback(_type: int, _data: RenderData):
+		var rd := RenderingServer.get_rendering_device()
+		count += 1
+		for i in multimeshes.size():
+			var buffer := RenderingServer.multimesh_get_buffer_rd_rid(multimeshes[i])
+			if sizes.size() <= i:
+				sizes.push_back(rd.buffer_get_data(buffer).size())
+			var t := records[i]
+			if count % 2 == 1:
+				t.origin.y += 0.2
+			var row := PackedFloat32Array([t.basis.x.x, t.basis.y.x, t.basis.z.x, t.origin.x,
+					t.basis.x.y, t.basis.y.y, t.basis.z.y, t.origin.y,
+					t.basis.x.z, t.basis.y.z, t.basis.z.z, t.origin.z]).to_byte_array()
+			var half := 3 * strides[i] * 4
+			var at := 0
+			while at + row.size() <= sizes[i]:
+				rd.buffer_update(buffer, at, row.size(), row)
+				at += half
