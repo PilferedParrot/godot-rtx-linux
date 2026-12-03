@@ -697,6 +697,8 @@ void main() {
 	vec2 rt_duvdy = vec2(0.0);
 	vec2 rt_duv2dx = vec2(0.0);
 	vec2 rt_duv2dy = vec2(0.0);
+	vec2 rt_dattribsdx = vec2(0.0);
+	vec2 rt_dattribsdy = vec2(0.0);
 #ifdef RT_USES_DERIVATIVES
 	if (rt_ray_is_primary(payload.packed_bounces_flags)) {
 		GeometryData rt_diff_geom = geometries[rt_geometry_idx];
@@ -709,6 +711,8 @@ void main() {
 			rt_duvdy = fetch_uv(rt_diff_geom, rt_i0, rt_i1, rt_i2, rt_dby);
 			rt_duv2dx = fetch_uv2(rt_diff_geom, rt_i0, rt_i1, rt_i2, rt_dbx);
 			rt_duv2dy = fetch_uv2(rt_diff_geom, rt_i0, rt_i1, rt_i2, rt_dby);
+			rt_dattribsdx = rt_dbx.yz;
+			rt_dattribsdy = rt_dby.yz;
 			rt_first_pass = 0;
 		}
 	}
@@ -995,6 +999,8 @@ void main() {
 	vec2 rt_duvdy = vec2(0.0);
 	vec2 rt_duv2dx = vec2(0.0);
 	vec2 rt_duv2dy = vec2(0.0);
+	vec2 rt_dattribsdx = vec2(0.0);
+	vec2 rt_dattribsdy = vec2(0.0);
 #ifdef RT_USES_DERIVATIVES
 	if (rt_ray_is_primary(payload.packed_bounces_flags)) {
 		vec3 rt_dbx, rt_dby;
@@ -1005,6 +1011,8 @@ void main() {
 			rt_duvdy = fetch_uv(geom, rt_i0, rt_i1, rt_i2, rt_dby);
 			rt_duv2dx = fetch_uv2(geom, rt_i0, rt_i1, rt_i2, rt_dbx);
 			rt_duv2dy = fetch_uv2(geom, rt_i0, rt_i1, rt_i2, rt_dby);
+			rt_dattribsdx = rt_dbx.yz;
+			rt_dattribsdy = rt_dby.yz;
 			rt_first_pass = 0;
 		}
 	}

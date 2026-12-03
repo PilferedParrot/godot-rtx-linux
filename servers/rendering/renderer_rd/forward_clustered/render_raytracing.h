@@ -75,7 +75,7 @@ namespace RendererSceneRenderImplementation {
 class RenderForwardClustered;
 class SceneShaderRaytracing;
 
-// Must match GLSL GeometryData (std430, 144 bytes, 8-byte alignment).
+// Must match GLSL GeometryData (std430, 168 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
 	uint64_t vertex_buffer_address;
 	uint64_t attribute_buffer_address;
@@ -112,8 +112,18 @@ struct alignas(8) RT_GeometryData {
 	uint32_t debug_state; // See RTDynamicGeometryDebug::pack().
 	uint32_t material_index; // See rt_pack_material_index().
 	uint32_t material_flags;
+	// For captured geometry: the mesh's own positions, which vertex() read before it moved them. Hit shaders re-run
+	// vertex() on these for the varyings. 0 when there are none. Compressed ones decode with the aabb fields above.
+	uint32_t rest_vertex_buffer_address_lo;
+	uint32_t rest_vertex_buffer_address_hi;
+	uint32_t rest_position_stride;
+	uint32_t rest_flags; // RT_REST_FLAG_*.
 };
-static_assert(sizeof(RT_GeometryData) == 152, "RT_GeometryData must be 152 bytes for std430");
+static_assert(sizeof(RT_GeometryData) == 168, "RT_GeometryData must be 168 bytes for std430");
+static_assert(offsetof(RT_GeometryData, rest_vertex_buffer_address_lo) == 152, "GLSL GeometryData puts the rest fields at 152");
+
+// RT_GeometryData::rest_flags bits (must match REST_FLAG_* in raytracing_inc.glsl).
+static constexpr uint32_t RT_REST_FLAG_COMPRESSED = 1u;
 
 // Marks an absent field in RT_GeometryData::instance_data_layout.
 static constexpr uint32_t RT_INSTANCE_DATA_FIELD_NONE = 0xFF;
@@ -633,6 +643,7 @@ struct RTGeometrySources {
 	RID index;
 	RID prev_vertex;
 	RID instance_data;
+	RID rest_vertex;
 };
 
 struct RTSurfaceData {
@@ -688,6 +699,10 @@ struct RTDeformedGeometrySource {
 	RID current_vb;
 	uint32_t current_vb_offset = 0; // Byte offset of the surface's positions in `current_vb`.
 	bool captured = false; // Vertex capture output (RT_GEOM_FLAG_CAPTURED). Only `change_stamp` tells captures apart.
+	// For a capture, the skeleton or blend shape output its vertex() read, uncompressed, and that output's change stamp
+	// now. Invalid when vertex() read the mesh surface's own buffer.
+	RID rest_deformed_vb;
+	uint64_t rest_deformed_stamp = 0;
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
 	RID prev_vb; // Previous-frame positions for motion vectors. Optional.
 	uint64_t change_stamp = 0; // Changes when `current_vb` contents change.
@@ -788,6 +803,9 @@ struct RTDeformedCacheEntry {
 	bool prev_pos_current = false; // prev_pos_vb already equals the positions in owned_vb_full.
 
 	RTCaptureState capture; // Vertex capture held by this entry, for captured mesh surfaces.
+	// RTDeformedGeometrySource::rest_deformed_stamp of the capture in owned_vb_full: the skeleton or blend shape output
+	// it was drawn from. While a held capture is older than that output, its rest positions are gone.
+	uint64_t capture_rest_stamp = 0;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.

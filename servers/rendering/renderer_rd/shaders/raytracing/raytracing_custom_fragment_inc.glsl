@@ -13,7 +13,8 @@
 //
 // Optional (closest hit, primary rays; see rt_dFdx in raytracing_custom_globals_inc.glsl): with
 // RT_HIT_DIFFERENTIALS defined, int rt_first_pass (0 to take derivatives, 2 not to) and the neighbour offsets
-// vec3 rt_dpdx, rt_dpdy (world) and vec2 rt_duvdx, rt_duvdy, rt_duv2dx, rt_duv2dy.
+// vec3 rt_dpdx, rt_dpdy (world), vec2 rt_duvdx, rt_duvdy, rt_duv2dx, rt_duv2dy, and the barycentric steps
+// vec2 rt_dattribsdx, rt_dattribsdy (the hit attributes' steps to the neighbour points).
 //
 // Required bindings/types:
 //   rt_entry_material(), CustomMaterialUniforms, scene_data_block
@@ -29,7 +30,14 @@ const vec2 rt_duvdx = vec2(0.0);
 const vec2 rt_duvdy = vec2(0.0);
 const vec2 rt_duv2dx = vec2(0.0);
 const vec2 rt_duv2dy = vec2(0.0);
+const vec2 rt_dattribsdx = vec2(0.0);
+const vec2 rt_dattribsdy = vec2(0.0);
 #endif
+
+// Captured geometry: the corners vertex() read before it moved them, for the varyings of its re-run below.
+vec3 rt_rest_p0, rt_rest_p1, rt_rest_p2;
+bool rt_has_rest = ((geometries[rt_geometry_idx].flags & FLAG_CAPTURED) != 0u) &&
+		rt_rest_triangle_corners(geometries[rt_geometry_idx], uint(gl_PrimitiveID), rt_rest_p0, rt_rest_p1, rt_rest_p2);
 
 // Passes 0 and 1 run the material at the neighbour pixels' points for dFdx/dFdy; pass 2 is the hit.
 for (int rt_pass = rt_first_pass; rt_pass <= 2; rt_pass++) {
@@ -109,12 +117,24 @@ mat4 rt_default_modelview_matrix = rt_view_matrix * read_model_matrix;
 rt_modelview_matrix = rt_default_modelview_matrix;
 rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 
-// Captured geometry already went through vertex(); re-running it must only produce the varyings.
+// Captured geometry already went through vertex(); re-running it must only produce the varyings. It runs from the
+// position vertex() read in the capture, so a varying taken from VERTEX matches the rasterizer's (for a varying
+// affine in VERTEX: raster interpolates per-corner results, this evaluates once at the interpolated point).
+// NORMAL, TANGENT and BINORMAL going in stay the captured ones.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
 vec3 rt_captured_vertex = vertex;
 vec3 rt_captured_normal = normal;
 vec3 rt_captured_tangent = tangent;
 vec3 rt_captured_binormal = binormal;
+if (rt_has_rest) {
+	vec2 rt_rest_attribs = attribs + (rt_pass == 0 ? rt_dattribsdx : (rt_pass == 1 ? rt_dattribsdy : vec2(0.0)));
+	vec3 rt_rest_bary = vec3(1.0 - rt_rest_attribs.x - rt_rest_attribs.y, rt_rest_attribs.x, rt_rest_attribs.y);
+	vertex = rt_rest_bary.x * rt_rest_p0 + rt_rest_bary.y * rt_rest_p1 + rt_rest_bary.z * rt_rest_p2;
+#ifdef VERTEX_WORLD_COORDS_USED
+	// world_vertex_coords: the rasterizer hands vertex() the point already in world space.
+	vertex = (read_model_matrix * vec4(vertex, 1.0)).xyz;
+#endif
+}
 
 // Run vertex shader (computes varyings, may modify built-ins).
 /* RT_CUSTOM_VERTEX_CALL */

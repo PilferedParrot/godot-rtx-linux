@@ -154,6 +154,10 @@ void RTValidation::check_view(const RTValidationView &p_view, LocalVector<String
 			const uint64_t records = geometry.instance_data_primitive_divisor ? geometry.primitive_count / geometry.instance_data_primitive_divisor : 1;
 			check_address(geometry.instance_data_address, records * stride_bytes, sources.instance_data, "geometries", i, "instance_data_address");
 		}
+		// The rest positions are the surface's own: one instance's vertices even where the geometry merges several.
+		const uint64_t rest_address = (uint64_t(geometry.rest_vertex_buffer_address_hi) << 32) | geometry.rest_vertex_buffer_address_lo;
+		const uint64_t instances = geometry.instance_data_primitive_divisor ? MAX(geometry.primitive_count / geometry.instance_data_primitive_divisor, 1u) : 1;
+		check_address(rest_address, (vertices / instances) * geometry.rest_position_stride, sources.rest_vertex, "geometries", i, "rest_vertex_buffer_address");
 	}
 
 	for (const String &issue : pending) {

@@ -83,6 +83,45 @@ void get_triangle_indices_ex(in GeometryData geom, uint primitive_id, out uint i
 	}
 }
 
+// ============================================================================
+// REST POSITIONS
+// ============================================================================
+vec3 rt_rest_vertex_object_pos(in GeometryData geom, uint64_t p_rest_address, uint p_index) {
+	uint stride_words = geom.rest_position_stride >> 2;
+	if ((geom.rest_flags & REST_FLAG_COMPRESSED) != 0u) {
+		Uint32Buffer rest_vb = Uint32Buffer(p_rest_address);
+		uint low_word = rest_vb.v[p_index * stride_words];
+		uint high_word = rest_vb.v[p_index * stride_words + 1u];
+		vec3 in_box = vec3(float(low_word & 0xFFFFu), float(low_word >> 16), float(high_word & 0xFFFFu)) / 65535.0;
+		return vec3(geom.aabb_pos_x, geom.aabb_pos_y, geom.aabb_pos_z) + in_box * vec3(geom.aabb_size_x, geom.aabb_size_y, geom.aabb_size_z);
+	}
+	FloatBuffer rest_vb = FloatBuffer(p_rest_address);
+	uint first = p_index * stride_words;
+	return vec3(rest_vb.v[first], rest_vb.v[first + 1u], rest_vb.v[first + 2u]);
+}
+
+// The object-space corners vertex() read for a triangle of captured geometry, before it moved them. False when the
+// geometry keeps no rest positions.
+bool rt_rest_triangle_corners(in GeometryData geom, uint p_primitive_id, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2) {
+	r_p0 = vec3(0.0);
+	r_p1 = vec3(0.0);
+	r_p2 = vec3(0.0);
+	uint64_t rest_address = packUint2x32(uvec2(geom.rest_vertex_address_lo, geom.rest_vertex_address_hi));
+	if (rest_address == 0ul || geom.rest_position_stride < 8u) {
+		return false;
+	}
+	uint i0, i1, i2;
+	get_triangle_indices_ex(geom, p_primitive_id, i0, i1, i2);
+	// The mesh's indices are not range-checked where it is made: one past its own vertices reads past the rest buffer.
+	if (max(i0, max(i1, i2)) >= geom.vertex_count) {
+		return false;
+	}
+	r_p0 = rt_rest_vertex_object_pos(geom, rest_address, i0);
+	r_p1 = rt_rest_vertex_object_pos(geom, rest_address, i1);
+	r_p2 = rt_rest_vertex_object_pos(geom, rest_address, i2);
+	return true;
+}
+
 #if defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT) || defined(RT_STAGE_INTERSECTION)
 // Convenience wrapper using gl_PrimitiveID (hit shaders only).
 void get_triangle_indices(in GeometryData geom, out uint i0, out uint i1, out uint i2) {

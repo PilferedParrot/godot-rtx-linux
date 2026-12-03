@@ -1298,6 +1298,74 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 // Deformed surface processing
 // ---------------------------------------------------------------------------
 
+static void _rt_clear_rest_positions(RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
+	r_geometry.rest_vertex_buffer_address_lo = 0;
+	r_geometry.rest_vertex_buffer_address_hi = 0;
+	r_geometry.rest_position_stride = 0;
+	r_geometry.rest_flags = 0;
+	r_sources.rest_vertex = RID();
+}
+
+// Points r_geometry's rest positions at p_rest_vb, a 3D surface's own vertex buffer (p_compressed: its UNORM16 positions,
+// decoded with the surface AABB in the aabb fields, which only RT_GEOM_FLAG_COMPRESSED geometry uses otherwise) or a
+// skeleton or blend shape output (float3), holding p_vertex_count positions first. Left clear when it is shorter.
+static void _rt_point_rest_positions(void *p_mesh_surface, RID p_rest_vb, bool p_compressed, uint32_t p_vertex_count,
+		RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
+	_rt_clear_rest_positions(r_geometry, r_sources);
+	const uint32_t stride = p_compressed ? sizeof(uint16_t) * 4 : sizeof(float) * 3;
+	if (p_vertex_count == 0 || RD::get_singleton()->buffer_get_size(p_rest_vb) < uint64_t(p_vertex_count) * stride) {
+		return;
+	}
+	const uint64_t rest_address = _rt_buffer_address(p_rest_vb, r_sources.rest_vertex);
+	r_geometry.rest_vertex_buffer_address_lo = static_cast<uint32_t>(rest_address & 0xFFFFFFFFULL);
+	r_geometry.rest_vertex_buffer_address_hi = static_cast<uint32_t>(rest_address >> 32);
+	r_geometry.rest_position_stride = stride;
+	if (p_compressed) {
+		DEV_ASSERT(!(r_geometry.flags & RT_GEOM_FLAG_COMPRESSED));
+		const AABB surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(p_mesh_surface);
+		r_geometry.rest_flags = RT_REST_FLAG_COMPRESSED;
+		r_geometry.aabb_size_x = surface_aabb.size.x;
+		r_geometry.aabb_size_y = surface_aabb.size.y;
+		r_geometry.aabb_size_z = surface_aabb.size.z;
+		r_geometry.aabb_pos_x = surface_aabb.position.x;
+		r_geometry.aabb_pos_y = surface_aabb.position.y;
+		r_geometry.aabb_pos_z = surface_aabb.position.z;
+	}
+}
+
+// Points a captured surface's geometry at the positions its vertex() read, so a hit shader re-running vertex() for the
+// varyings starts where the rasterizer's did. Looked up every frame: a skeleton swaps its output buffers.
+// From github.com/KeesTucker/godot-nvidia-rtx 45ae65f84e (MIT), by way of the 4.8 line's 0eb709fa60.
+static void _set_rest_positions(void *p_mesh_surface, const RTDeformedGeometrySource &p_source, uint64_t p_capture_rest_stamp,
+		RT_GeometryData &r_geometry, RTGeometrySources &r_sources) {
+	_rt_clear_rest_positions(r_geometry, r_sources);
+	if (!p_source.captured) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint64_t format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
+	if (format & RSE::ARRAY_FLAG_USE_2D_VERTICES) {
+		return;
+	}
+	const bool reads_deformed_output = p_source.rest_deformed_vb.is_valid();
+	// The skeleton or blend shape output of a compressed surface: its layout is not shown to be float3 positions first.
+	if (reads_deformed_output && (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
+		return;
+	}
+	// A held capture drawn from an older skeleton or blend shape output: that output is overwritten, and the current
+	// one would pair this pose's rest points with the held triangles. The posed point stands in until the next capture.
+	if (reads_deformed_output && p_source.rest_deformed_stamp != p_capture_rest_stamp) {
+		return;
+	}
+	const RID rest_vb = reads_deformed_output ? p_source.rest_deformed_vb : mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
+	if (!rest_vb.is_valid()) {
+		return;
+	}
+	// A deformed surface is never RT_GEOM_FLAG_COMPRESSED.
+	_rt_point_rest_positions(p_mesh_surface, rest_vb, !reads_deformed_output && (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES),
+			mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface), r_geometry, r_sources);
+}
+
 RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		void *p_mesh_surface,
 		const RTDeformedGeometrySource &p_source,
@@ -1382,6 +1450,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		ERR_FAIL_COND_V_MSG(!p_source.current_vb.is_valid(), nullptr, "Captured surface has new data but no capture recorded this view.");
 		rd->buffer_copy(p_source.current_vb, entry.owned_vb_full, p_source.current_vb_offset, 0, full_size);
 		entry.prev_pos_current = false;
+		entry.capture_rest_stamp = p_source.rest_deformed_stamp;
 	}
 	if (!entry.prev_pos_seeded) {
 		// Seed prev = current so motion vectors are zero on the first frame.
@@ -1415,6 +1484,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		const uint64_t prev_addr = _rt_buffer_address(entry.prev_pos_vb, entry.prev_pos_vb_address, entry.ptr->sources.prev_vertex);
 		entry.ptr->geometry.prev_vertex_buffer_address_lo = static_cast<uint32_t>(prev_addr & 0xFFFFFFFFULL);
 		entry.ptr->geometry.prev_vertex_buffer_address_hi = static_cast<uint32_t>(prev_addr >> 32);
+		_set_rest_positions(p_mesh_surface, p_source, entry.capture_rest_stamp, entry.ptr->geometry, entry.ptr->sources);
 	}
 
 	entry.cached_change_stamp = p_source.change_stamp;
@@ -5153,6 +5223,12 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	const SurfaceCache *surf = static_cast<const SurfaceCache *>(p_surface.surf);
 	RTDeformedGeometrySource source;
 	const bool captured = p_surface.deformed_kind == RT_PLAN_DEFORMED_CAPTURED && rt._resolve_captured_source(surf, captures, source);
+	if (captured && p_inst.mesh_instance.is_valid()) {
+		source.rest_deformed_vb = mesh_storage->mesh_instance_get_vertex_buffer(p_inst.mesh_instance, surf->surface_index);
+		if (source.rest_deformed_vb.is_valid()) {
+			source.rest_deformed_stamp = mesh_storage->mesh_instance_get_last_change(p_inst.mesh_instance, surf->surface_index);
+		}
+	}
 	if (!captured && p_inst.mesh_instance.is_valid()) {
 		source = _rt_mesh_instance_source(p_inst.mesh_instance, surf->surface_index);
 		source.cache_handle = &surf->rt_deformed_handle;

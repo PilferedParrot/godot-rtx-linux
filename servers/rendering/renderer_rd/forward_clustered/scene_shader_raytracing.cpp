@@ -664,6 +664,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
+	// As the rasterizer: skip_vertex_transform wins over world_vertex_coords (scene_forward_clustered.glsl).
+	r_entry.uses_world_vertex_coords = gen_code.defines.has("#define VERTEX_WORLD_COORDS_USED\n") && !gen_code.defines.has("#define SKIP_TRANSFORM_USED\n");
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
@@ -1327,6 +1329,10 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		}
 		if (entry.uses_instance_custom) {
 			tex_defines += "#define RT_USES_INSTANCE_CUSTOM\n";
+		}
+		// The rasterizer's render-mode defines are not carried over wholesale; this one places the rest point.
+		if (entry.uses_world_vertex_coords) {
+			tex_defines += "#define VERTEX_WORLD_COORDS_USED\n";
 		}
 		// Fragment code (or a function it calls) that takes dFdx/dFdy/fwidth: primary hits run it at the
 		// neighbour pixels too, so the derivatives are real (raytracing_custom_globals_inc.glsl).
