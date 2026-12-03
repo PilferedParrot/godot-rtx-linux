@@ -3366,6 +3366,15 @@ void WaylandThread::_poll_events_thread(void *p_data) {
 
 		_wl_display_check_error(data->wl_display);
 
+		// destroy() sets thread_done, then makes a roundtrip to wake this poll. If that roundtrip read its reply while
+		// this thread was between reads, nothing more ever arrives on the socket and a poll begun now waits forever,
+		// with destroy() waiting on this thread (seen as an occasional hang at exit). Once prepared, this thread is a
+		// reader, so a roundtrip begun after this check cannot complete its read without it: its reply wakes the poll.
+		if (data->thread_done.is_set()) {
+			wl_display_cancel_read(data->wl_display);
+			break;
+		}
+
 		wl_display_flush(data->wl_display);
 
 		// Wait for the event file descriptor to have new data.
