@@ -181,18 +181,27 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
 - Captured geometry (a `vertex()` that moves it) re-runs `vertex()` in its hit shaders from the rest position, as the
   rasterizer does, not from the posed hit point, so a varying taken from `VERTEX` follows the pose once instead of
   twice (from `KeesTucker/godot-nvidia-rtx`, MIT, by way of the current line, with review fixes: derivatives at the
-  neighbour pixels, held skinned captures, index and size checks, `world_vertex_coords`). Extended here to captured
-  MultiMeshes and particles, whose hit shaders now read a copy of the instance records the capture read: a held capture,
-  or a compositor effect that writes the records through `multimesh_get_buffer_rd_rid()` before the trace, no longer
-  pairs new `MODEL_MATRIX`, `INSTANCE_COLOR` or `INSTANCE_CUSTOM` with old triangles. Particle trails keep the posed
-  point and get no instance records. `misc/pathtracing_checks/correctness --case=vertex|vertex_mesh|vertex_mm|
-  vertex_mm_write|vertex_mm_hold` assert (exit code 1 on failure) and pass traced and raster on an RTX 3060 Ti.
+  neighbour pixels, index and size checks, `world_vertex_coords`). Extended here to captured MultiMeshes and particles.
+  A capture now owns everything its hit shaders re-run `vertex()` from, copied in the frame of its draw: the rest
+  positions (the mesh's own, or its skeleton or blend shape output), an ordinary mesh's attributes (UV, UV2, COLOR,
+  CUSTOM), and a MultiMesh's or particle system's instance records. So a held capture, a skeleton pose or blend weight
+  changed while it is held, or a compositor effect that rewrites a mesh (`mesh_surface_update_vertex_region()`,
+  `..._attribute_region()`) or the records (`multimesh_get_buffer_rd_rid()`) after the capture and before the trace,
+  no longer pairs other positions, UVs, `MODEL_MATRIX`, `INSTANCE_COLOR` or `INSTANCE_CUSTOM` with the held
+  triangles. Particle trails keep the posed point and get no instance records. `misc/pathtracing_checks/correctness
+  --case=vertex|vertex_mesh|vertex_mm|vertex_mm_write|vertex_mm_hold|vertex_mesh_edit|vertex_mesh_preopaque|
+  vertex_particles` assert (exit code 1 on failure) and pass traced and raster on an RTX 3060 Ti.
 - Wayland: an exit could hang forever, the events thread polling a socket that the shutdown roundtrip had already
   drained (3 of about 73 runs of the correctness harness under a headless compositor; none in 160 after). It now checks for shutdown
   once it is a reader, before it polls.
 
 ## Not solved
 
+- **A held capture replays `vertex()` in the current frame.** It re-runs `vertex()` with the current frame's `TIME`, camera, `MODEL_MATRIX` of an ordinary mesh, and
+  material, instance and global uniforms, not those of its capture: a time- or camera-driven `vertex()` held by the
+  scheduler shows this frame's varyings on the held triangles.
+- **A held structural rebuild shows no capture.** A held structural rebuild (the first capture, or a mesh surface edited in place, which counts as structural) leaves
+  an ordinary mesh on its static, un-bent BLAS and drops a merged MultiMesh until the scheduler grants it.
 - **Ray Reconstruction on an RTX 50 GPU beside an older NVIDIA GPU**, without hiding the older one ("Two NVIDIA
   GPUs"): NVIDIA's library reads the wrong architecture.
 - **Per-frame GPU cost with many instances.** A scene with about 20,000 TLAS instances of foliage costs about 10 ms of
