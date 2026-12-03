@@ -178,6 +178,18 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
   `--write-movie`, the order of reads of the DLSS output, and that output's resource state when NIS tags it twice).
   On Linux this line takes DLSS through NGX directly, which did not have those faults: super resolution and ray
   reconstruction draw under `--fixed-fps` and `--write-movie` before and after.
+- Captured geometry (a `vertex()` that moves it) re-runs `vertex()` in its hit shaders from the rest position, as the
+  rasterizer does, not from the posed hit point, so a varying taken from `VERTEX` follows the pose once instead of
+  twice (from `KeesTucker/godot-nvidia-rtx`, MIT, by way of the current line, with review fixes: derivatives at the
+  neighbour pixels, held skinned captures, index and size checks, `world_vertex_coords`). Extended here to captured
+  MultiMeshes and particles, whose hit shaders now read a copy of the instance records the capture read: a held capture,
+  or a compositor effect that writes the records through `multimesh_get_buffer_rd_rid()` before the trace, no longer
+  pairs new `MODEL_MATRIX`, `INSTANCE_COLOR` or `INSTANCE_CUSTOM` with old triangles. Particle trails keep the posed
+  point and get no instance records. `misc/pathtracing_checks/correctness --case=vertex|vertex_mesh|vertex_mm|
+  vertex_mm_write|vertex_mm_hold` assert (exit code 1 on failure) and pass traced and raster on an RTX 3060 Ti.
+- Wayland: an exit could hang forever, the events thread polling a socket that the shutdown roundtrip had already
+  drained (3 of about 73 runs of the correctness harness under a headless compositor; none in 160 after). It now checks for shutdown
+  once it is a reader, before it polls.
 
 ## Not solved
 
