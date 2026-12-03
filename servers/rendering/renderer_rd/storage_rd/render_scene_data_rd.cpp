@@ -203,8 +203,10 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RS::ViewportDebugDraw p
 		// unconditionally, but this UBO is memset to zero and the transform was
 		// previously only written under the ambient/reflection cubemap flags. With
 		// both sources disabled the PT sky collapsed to a single texel. Write it
-		// whenever an environment exists -- it is cheap, and raster shaders read it
-		// only under the same flags as before.
+		// whenever an environment exists -- it is cheap. Raster reflections and
+		// ambient read it only under those flags; the raster aerial-perspective fog
+		// (fog_sample_radiance) reads it without them, and now gets the sky's
+		// direction there too instead of a zero basis.
 		{
 			Basis sky_transform = render_scene_render->environment_get_sky_orientation(p_env);
 			sky_transform = sky_transform.inverse() * cam_transform.basis;
