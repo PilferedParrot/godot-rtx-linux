@@ -163,6 +163,21 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
 - Custom shader `discard;` unwinding through nested and non-void helper functions (`ShaderCompiler` `discard_flag`), with direct `ignoreIntersectionEXT` in any-hit.
 - Cherry-picks from `MarcelineVPQ/godot` (MIT): empty hit-group unreferenced stage, Vulkan 1.2 feature-chain dedup, cached RT library cleanup (plus general library teardown cleanup), driver callback barrier, storage image format match, and coherent `rt_depth_image`.
 - Cherry-picks from `Wagnard/godot` (MIT): `SCsub` RT include tracking (`shaders/environment`), BRDF sampling NaN clamp, `material_free()` mutex unlink, atomic pipeline cache save, instance uniform clear, and MultiMesh readback bounds check.
+- Fixes taken from the current line (`linux-pt-dlss`), December 2026. The traced sky keeps its gradient when the
+  environment's ambient and reflection sources are both off (from `Puddlefunk/godot`, MIT); this also gives the raster
+  aerial-perspective fog the sky's direction in that case. A plain-colour background (`BG_COLOR`, `BG_CLEAR_COLOR`) is
+  seen by camera rays instead of black, and by bounce rays too unless their own source still takes the sky: a diffuse
+  bounce sees the sky under `AMBIENT_SOURCE_SKY`, a specular one under `REFLECTION_SOURCE_SKY`, as the rasterizer
+  lights them. A traced surface's albedo is clamped to 1 past the first rough bounce (a custom shader's ALBEDO over 1
+  made light there). The traced plain background follows the 4.8 rasterizer where this line's differs: the
+  background energy multiplies the linear colour (4.6.3's rasterizer multiplies the sRGB value), a mirror reflects
+  the plain colour (4.6.3's reflects none without a sky), and aerial-perspective fog blends toward it converted to
+  linear once (4.6.3's fog-only pass converts it twice). `misc/pathtracing_checks/correctness` comes with them: `--case=skynocube` and `--case=bgcolor`
+  match the rasterizer within 0.01 on an RTX 3060 Ti. Five fixes to the Streamline path are carried for Windows builds
+  and not run here (the camera's basis vectors, the vertical field of view, the frame token under `--fixed-fps` and
+  `--write-movie`, the order of reads of the DLSS output, and that output's resource state when NIS tags it twice).
+  On Linux this line takes DLSS through NGX directly, which did not have those faults: super resolution and ray
+  reconstruction draw under `--fixed-fps` and `--write-movie` before and after.
 
 ## Not solved
 
