@@ -153,7 +153,7 @@ static bool _rt_deformed_entry_expired(const RTDeformedCacheEntry &p_entry, uint
 }
 
 static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
-	for (RID *resource : { &r_entry.blas, &r_entry.merged_vtx_buffer, &r_entry.merged_attr_buffer, &r_entry.replicated_idx_buffer, &r_entry.prev_pos_buffer }) {
+	for (RID *resource : { &r_entry.blas, &r_entry.merged_vtx_buffer, &r_entry.merged_attr_buffer, &r_entry.replicated_idx_buffer, &r_entry.prev_pos_buffer, &r_entry.capture_records }) {
 		_free_rid_if_valid(*resource);
 	}
 }
@@ -175,6 +175,67 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 	r_entry.prev_pos_address = RD::get_singleton()->buffer_get_device_address(r_entry.prev_pos_buffer);
 	RD::get_singleton()->set_resource_name(r_entry.prev_pos_buffer, "RT MM merged prev pos");
 	return true;
+}
+
+// Grows the entry's copy of the captured instance records to hold p_bytes; false when it can't be allocated.
+static bool _rt_ensure_capture_records(RTMergedMMEntry &r_entry, uint32_t p_bytes) {
+	if (r_entry.capture_records.is_valid() && r_entry.capture_records_capacity_bytes >= p_bytes) {
+		return true;
+	}
+	// Freed through RD, which keeps it alive until traces already submitted against the old address are done.
+	_free_rid_if_valid(r_entry.capture_records);
+	r_entry.capture_records_address = 0;
+	r_entry.capture_records_capacity_bytes = 0;
+	r_entry.capture_records = RD::get_singleton()->storage_buffer_create(p_bytes, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+	ERR_FAIL_COND_V(!r_entry.capture_records.is_valid(), false);
+	r_entry.capture_records_address = RD::get_singleton()->buffer_get_device_address(r_entry.capture_records);
+	if (r_entry.capture_records_address == 0) {
+		_free_rid_if_valid(r_entry.capture_records);
+		ERR_FAIL_V_MSG(false, "No device address for the RT captured instance records.");
+	}
+	r_entry.capture_records_capacity_bytes = p_bytes;
+	RD::get_singleton()->set_resource_name(r_entry.capture_records, "RT MM captured instance records");
+	return true;
+}
+
+// Copies into r_entry the instance records the capture draw of this view read (p_bake.capture_records_*), for its
+// bake to publish (capture_records_valid). Recorded in phase 1 right after the capture draws, with no write of the
+// records recorded in between, so the graph hands the copy the same bytes the capture read. Nothing is copied, and the
+// bake publishes none, unless the buffer and motion vector half are still the ones the draw bound and the range fits.
+// Particle trails get no copy: their vertices blend a transform per trail step, which one record cannot stand for.
+static void _rt_copy_capture_records(RTMergedMMEntry &r_entry, const RTInstanceSource &p_source, const RTMergeBakeInputs &p_bake, bool p_uses_trails) {
+	r_entry.capture_records_pending = false;
+	r_entry.capture_records_valid = false; // This copy overwrites the records the entry's last bake was published with.
+	if (p_uses_trails || !p_bake.capture_records_buffer.is_valid() || p_source.count == 0 || p_source.stride < 12 || p_source.stride > 0xFFu) {
+		return;
+	}
+	RID buffer;
+	uint32_t current = 0;
+	uint32_t previous = 0;
+	if (p_source.particles) {
+		RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+		buffer = particles_storage->particles_get_instance_buffer(p_source.base);
+		particles_storage->particles_get_instance_buffer_motion_vectors_offsets(p_source.base, current, previous);
+	} else {
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		buffer = mesh_storage->multimesh_get_gpu_buffer(p_source.base);
+		mesh_storage->_multimesh_get_motion_vectors_offsets(p_source.base, current, previous);
+	}
+	ERR_FAIL_COND_MSG(buffer != p_bake.capture_records_buffer || current != p_bake.capture_records_offset || buffer != p_source.gpu_buffer,
+			"RT: the instance records changed between a capture draw and build_tlas.");
+	const uint64_t record_bytes = uint64_t(p_source.stride) * sizeof(float);
+	const uint64_t src_offset = uint64_t(p_source.current_offset) * record_bytes;
+	const uint64_t size = uint64_t(p_source.count) * record_bytes;
+	ERR_FAIL_COND(size > UINT32_MAX || src_offset > UINT32_MAX || src_offset + size > RD::get_singleton()->buffer_get_size(buffer));
+	if (!_rt_ensure_capture_records(r_entry, uint32_t(size))) {
+		return;
+	}
+	ERR_FAIL_COND(RD::get_singleton()->buffer_copy(buffer, r_entry.capture_records, uint32_t(src_offset), 0, uint32_t(size)) != OK);
+	// The copy's own shape: a held capture keeps it even when the MultiMesh is reallocated with colors or custom data
+	// added or removed and the same instance count.
+	r_entry.capture_records_count = p_source.count;
+	r_entry.capture_records_layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
+	r_entry.capture_records_pending = true;
 }
 
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
@@ -295,7 +356,6 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	// The records version, not multimesh_get_last_change: that one moves only with motion vectors, so without them a
 	// merged bake missed new transforms and a held capture's check below could not see them change.
 	r_source.last_change = mesh_storage->multimesh_get_records_version(p_multimesh);
-	r_source.records_unseen = mesh_storage->multimesh_is_buffer_rd_exposed(p_multimesh);
 	return r_source.count > 0;
 }
 
@@ -2396,6 +2456,8 @@ bool RenderRaytracing::_resolve_captured_mm(const void *p_surf, LocalVector<RTCa
 	}
 	r_bake.captured = true;
 	r_bake.capture_offset = recorded ? recorded->arena_offset : RT_OFFSET_NONE;
+	r_bake.capture_records_buffer = recorded ? recorded->records_buffer : RID();
+	r_bake.capture_records_offset = recorded ? recorded->records_offset : 0;
 	return true;
 }
 
@@ -3786,9 +3848,12 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	RID vtx_buf = mesh_storage->mesh_surface_get_vertex_buffer(p_mesh_surface);
 	ERR_FAIL_COND_V(!vtx_buf.is_valid(), false);
 
-	// Dynamic items follow the scheduler; static ones (always REFIT) rebake only when their inputs changed.
-	const bool needs_rebake = first_touch_this_frame &&
-			(p_action == RT_SCHEDULER_REBUILD || (p_action == RT_SCHEDULER_REFIT && (inputs_changed || !entry.blas_built_once)));
+	// Dynamic items follow the scheduler; static ones (always REFIT) rebake only when their inputs changed. A captured
+	// entry bakes every capture recorded for it, in whichever view recorded it: the view that touched it first this
+	// frame may have held it, and the capture's records were copied for this bake (_rt_copy_capture_records).
+	const bool needs_rebake = p_inputs.captured
+			? new_capture && p_action != RT_SCHEDULER_HOLD
+			: first_touch_this_frame && (p_action == RT_SCHEDULER_REBUILD || (p_action == RT_SCHEDULER_REFIT && (inputs_changed || !entry.blas_built_once)));
 	// Captured previous positions are snapshot before the compute list (_snapshot_captured_positions).
 	const bool bake_motion = needs_rebake && p_inputs.bake_motion && !p_inputs.captured;
 	if (bake_motion) {
@@ -3893,7 +3958,14 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	};
 
 	if (needs_rebake) {
+		if (p_inputs.captured) {
+			entry.capture_records_valid = false; // Until this bake is recorded with the records copied for its capture.
+		}
 		ERR_FAIL_COND_V(!dispatch_merge(entry.merged_vtx_buffer, true, p_source.current_offset, p_inputs.billboard_index), false);
+		if (p_inputs.captured) {
+			entry.capture_records_valid = new_capture && entry.capture_records_pending;
+			entry.capture_records_pending = false;
+		}
 	}
 	if (bake_motion) {
 		ERR_FAIL_COND_V(!dispatch_merge(entry.prev_pos_buffer, false, p_source.prev_offset, p_inputs.prev_billboard_index), false);
@@ -4144,7 +4216,7 @@ void RenderRaytracing::_log_memory_census(uint32_t p_frame) {
 		}
 		const uint64_t blas_b = rd->acceleration_structure_get_storage_size(e->blas);
 		const uint64_t buf_b = rd->buffer_get_size(e->merged_vtx_buffer) + rd->buffer_get_size(e->merged_attr_buffer) +
-				rd->buffer_get_size(e->replicated_idx_buffer) + rd->buffer_get_size(e->prev_pos_buffer);
+				rd->buffer_get_size(e->replicated_idx_buffer) + rd->buffer_get_size(e->prev_pos_buffer) + rd->buffer_get_size(e->capture_records);
 		mm_n++;
 		mm_blas_b += blas_b;
 		mm_buf_b += buf_b;
@@ -4533,7 +4605,7 @@ private:
 
 	void _upload_merge_billboards();
 	void _resolve_merged_jobs(LocalVector<MergedJob> &r_jobs);
-	bool _resolve_instance_data(const RTInstanceSource &p_source, bool p_with_transform, MMInstanceData &r_data);
+	bool _resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data);
 	bool _add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list);
 	void _add_expanded_mm_surface(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
 
@@ -4649,7 +4721,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	for (uint32_t i = 0; i < pending_mm_surfaces.size(); i++) {
 		const PendingMMSurface &pending = pending_mm_surfaces[i];
 		MMInstanceData instance_data;
-		if (!_resolve_instance_data(pending.source, pending.bake.captured, instance_data)) {
+		if (!_resolve_instance_data(pending.source, instance_data)) {
 			continue;
 		}
 		const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
@@ -4659,7 +4731,8 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				const RTMergedMMEntry &e = *jobs[i].entry;
 				RD *rd = RD::get_singleton();
 				const uint64_t b = rd->acceleration_structure_get_storage_size(e.blas) + rd->buffer_get_size(e.merged_vtx_buffer) +
-						rd->buffer_get_size(e.merged_attr_buffer) + rd->buffer_get_size(e.replicated_idx_buffer) + rd->buffer_get_size(e.prev_pos_buffer);
+						rd->buffer_get_size(e.merged_attr_buffer) + rd->buffer_get_size(e.replicated_idx_buffer) + rd->buffer_get_size(e.prev_pos_buffer) +
+						rd->buffer_get_size(e.capture_records);
 				const Vector3 cam = render_data->scene_data->cam_transform.origin;
 				const Vector3 nearest = cam.clamp(pending.aabb.position, pending.aabb.position + pending.aabb.size);
 				const float d = cam.distance_to(nearest);
@@ -5274,6 +5347,11 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 			if (pending.bake.bake_motion && pending.bake.capture_offset != RT_OFFSET_NONE) {
 				rt._snapshot_captured_positions(*job.entry, pending.source.count * mesh_storage->mesh_surface_get_vertex_count(pending.mesh_surface));
 			}
+			// The records of a new capture, which _build_merged_mm_blas always bakes (a capture is recorded at most once a
+			// frame for an entry, in whichever view first needs it).
+			if (pending.bake.capture_offset != RT_OFFSET_NONE) {
+				_rt_copy_capture_records(*job.entry, pending.source, pending.bake, pending.uses_trails);
+			}
 			continue;
 		}
 		const bool camera_dependent = pending.bake.billboard_index != UINT32_MAX;
@@ -5314,14 +5392,12 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 	}
 }
 
-// Resolves the per-instance data of p_source. False when the data is unusable.
-// p_with_transform: the records are needed for their transform alone, for a capture whose hit shaders re-run vertex() in
-// the instance's space (raytracing_custom_fragment_inc.glsl), even without color or custom data.
-bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, bool p_with_transform, MMInstanceData &r_data) {
+// Resolves the per-instance data of p_source: the live records, for uncaptured geometry baked from them. Captured
+// geometry reads its entry's copy instead (_add_merged_mm_surface). False when the data is unusable.
+bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data) {
 	r_data.stride_bytes = p_source.stride * sizeof(float);
 	r_data.layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
-	const bool transform_usable = p_with_transform && p_source.stride >= 12 && p_source.stride <= 0xFF;
-	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX && !transform_usable) {
+	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX) {
 		return true;
 	}
 	ERR_FAIL_COND_V(!p_source.gpu_buffer.is_valid(), false);
@@ -5357,12 +5433,19 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	const bool whole_blocks = p_pending.source.count > 0 && copy_triangles > 0 &&
 			(mesh_indexed ? mesh_index_count : mesh_vertex_count) % 3 == 0 &&
 			uint64_t(merged_sd.geometry.primitive_count) == uint64_t(copy_triangles) * p_pending.source.count;
-	// Records taken for the transform alone (a capture without colors or custom data) are this frame's: they describe
-	// the captured triangles only when the capture is as new as the records and nothing else writes them.
-	const bool transform_only = p_pending.source.color_offset == UINT32_MAX && p_pending.source.custom_offset == UINT32_MAX;
-	const bool records_match_capture = p_pending.bake.captured && !p_pending.source.records_unseen &&
-			p_job.entry->cached_mm_last_change == p_pending.source.last_change;
-	if (p_instance_data.address != 0 && whole_blocks && (!transform_only || records_match_capture)) {
+	// Captured geometry reads the records its capture read (RTMergedMMEntry::capture_records), transform included, so
+	// a held capture keeps the MODEL_MATRIX, INSTANCE_COLOR and INSTANCE_CUSTOM of its triangles. Without a valid copy it
+	// gets no records: the hit shader keeps the MultiMesh's space and the posed point.
+	// The copy's count must be the instances the triangles were baked from (a held capture's structure is unchanged).
+	const RTMergedMMEntry &entry = *p_job.entry;
+	const bool captured_records = p_pending.bake.captured && entry.capture_records_valid && whole_blocks && !p_pending.uses_trails &&
+			entry.capture_records_count == p_pending.source.count &&
+			uint64_t(entry.capture_records_count) * (entry.capture_records_layout & 0xFFu) * sizeof(float) <= entry.capture_records_capacity_bytes;
+	if (captured_records) {
+		geom.instance_data_address = _rt_buffer_address(entry.capture_records, entry.capture_records_address, sources.instance_data);
+		geom.instance_data_primitive_divisor = copy_triangles;
+		geom.instance_data_layout = entry.capture_records_layout;
+	} else if (!p_pending.bake.captured && p_instance_data.address != 0 && whole_blocks) {
 		geom.instance_data_address = p_instance_data.address;
 		geom.instance_data_primitive_divisor = copy_triangles;
 		geom.instance_data_layout = p_instance_data.layout;
@@ -5372,12 +5455,10 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 	// instance (a MultiMesh or particle mesh has no skeleton or blend shape output). The merged triangles index all
 	// instances' copies, so the shader reads the rest corners through the first instance's triangle
 	// (gl_PrimitiveID % instance_data_primitive_divisor): without the divisor it must not read them. Trails blend a
-	// transform per vertex that the hit shader's one instance matrix cannot give; they keep the posed point. So does a
-	// held capture whose instance records changed since it was baked: the hit shader reads this frame's transforms; and a
-	// MultiMesh whose records others may write unseen (its buffer RID handed out), where that cannot be told.
+	// transform per vertex that the hit shader's one instance matrix cannot give; they keep the posed point.
 	_rt_clear_rest_positions(geom, sources);
 	const uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_pending.mesh_surface);
-	if (records_match_capture && geom.instance_data_primitive_divisor != 0 && !p_pending.uses_trails &&
+	if (captured_records && !p_pending.uses_trails &&
 			!(surface_format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
 		const RID rest_vb = mesh_storage->mesh_surface_get_vertex_buffer(p_pending.mesh_surface);
 		if (rest_vb.is_valid()) {

@@ -1583,7 +1583,6 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RS:
 	}
 
 	multimesh->records_version++;
-	multimesh->buffer_rd_exposed = false; // a new buffer, not handed out yet
 	if (multimesh->buffer.is_valid()) {
 		RD::get_singleton()->free_rid(multimesh->buffer);
 		multimesh->buffer = RID();
@@ -1646,7 +1645,6 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 
 	multimesh->motion_vectors_enabled = true;
 	multimesh->records_version++;
-	multimesh->buffer_rd_exposed = false; // replaced by a new buffer below, not handed out yet
 
 	multimesh->motion_vectors_current_offset = 0;
 	multimesh->motion_vectors_previous_offset = 0;
@@ -2234,9 +2232,6 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
-	if (multimesh->buffer.is_valid()) {
-		multimesh->buffer_rd_exposed = true;
-	}
 	return multimesh->buffer;
 }
 

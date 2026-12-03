@@ -43,9 +43,13 @@
 // The phases of one view, as recorded by _render_scene():
 //
 //   1. Captures and merges. _record_rt_captures() draws deformed surfaces into the capture arena. build_tlas() then
-//      copies them into their cache entries and bakes MultiMesh and particle surfaces into merged buffers. Everything
-//      this phase reads and writes is bound or copied through RD, so the graph orders it. Only this phase writes data
-//      that is later read through device addresses.
+//      copies them into their cache entries, copies the instance records a MultiMesh or particle capture read into
+//      its merged entry, and bakes MultiMesh and particle surfaces into merged buffers. Everything this phase reads
+//      and writes is bound or copied through RD, so the graph orders it: the record copy reads exactly what the
+//      capture draw read, since no write of those records is recorded between the two. Only this phase writes data
+//      that is later read through device addresses. (Uncaptured merged MultiMeshes still read their live records for
+//      color and custom data: a pre-opaque compositor effect that writes them through multimesh_get_buffer_rd_rid()
+//      changes those before the trace, against triangles baked from the old ones.)
 //   -- barrier --  (recorded by RD::acceleration_structure_build_batch())
 //   2. Builds. One batch: all dirty BLAS builds, then all BLAS refits, then both TLASes of the view. The batch adds
 //      barriers of its own: one before the TLAS builds, which read the BLASes, and one each time the shared scratch
@@ -830,7 +834,7 @@ void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(
 // False while its shader variant or pipeline is still compiling; the surface is then skipped for this frame.
 bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const RTCaptureRequest &request = rt_capture_requests[p_element];
+	RTCaptureRequest &request = rt_capture_requests[p_element];
 	const GeometryInstanceSurfaceDataCache *surf = static_cast<const GeometryInstanceSurfaceDataCache *>(request.surf);
 	SceneShaderForwardClustered::ShaderData *shader = surf->shader;
 	const SceneShaderForwardClustered::PipelineVersion version = SceneShaderForwardClustered::PIPELINE_VERSION_RT_CAPTURE;
@@ -867,10 +871,17 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 
 	SceneState::PushConstant push_constant = {};
 	push_constant.base_index = p_element;
+	// The records this draw reads, for build_tlas's copy of them: the buffer behind transforms_uniform_set and its half.
+	request.records_buffer = RID();
+	request.records_offset = 0;
 	if (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) {
 		RendererRD::ParticlesStorage::get_singleton()->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+		request.records_buffer = RendererRD::ParticlesStorage::get_singleton()->particles_get_instance_buffer(surf->owner->data->base);
+		request.records_offset = push_constant.multimesh_motion_vectors_current_offset;
 	} else if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
 		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+		request.records_buffer = mesh_storage->multimesh_get_gpu_buffer(surf->owner->data->base);
+		request.records_offset = push_constant.multimesh_motion_vectors_current_offset;
 	}
 	rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
 	rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.layout.vertex_count);

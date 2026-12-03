@@ -816,6 +816,11 @@ struct RTCaptureRequest {
 	uint32_t arena_offset = 0; // Byte offset of the capture in the capture arena.
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
+	// MultiMesh or particle captures: the instance record buffer the capture draw bound and the first record it read
+	// (the motion vector half, in the buffer's own records), set when the draw is recorded. build_tlas copies exactly
+	// these records for the hit shaders (RTMergedMMEntry::capture_records).
+	RID records_buffer;
+	uint32_t records_offset = 0;
 };
 
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
@@ -851,7 +856,6 @@ struct RTInstanceSource {
 	uint32_t custom_offset = UINT32_MAX; // Float offset of INSTANCE_CUSTOM in a record; UINT32_MAX without custom data.
 	uint32_t trail_steps = 1; // Records per particle of a particle system with trails; particle_trails shaders read them all.
 	uint64_t last_change = 0; // Changes whenever the records do, as far as storage sees.
-	bool records_unseen = false; // A MultiMesh whose buffer RID was handed out: records may change without last_change.
 	Vector3 dead_position; // Node-space point dead particles collapse to; keeps BLAS bounds near the emitter.
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.
@@ -881,6 +885,9 @@ struct RTMergeBakeInputs {
 	bool captured = false;
 	// Byte offset of this view's capture in the capture arena; RT_OFFSET_NONE keeps the entry's last bake.
 	uint32_t capture_offset = RT_OFFSET_NONE;
+	// With capture_offset: the record buffer and first record the capture draw read (RTCaptureRequest::records_*).
+	RID capture_records_buffer;
+	uint32_t capture_records_offset = 0;
 };
 
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
@@ -919,6 +926,17 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// Captured entries: a copy of the instance records the capture draw read, taken in the same frame and view, so
+	// the hit shaders' MODEL_MATRIX, INSTANCE_COLOR and INSTANCE_CUSTOM are those of the captured triangles, however
+	// long the capture is held and whatever writes the live records meanwhile (a compositor effect before the trace,
+	// a compute shader through multimesh_get_buffer_rd_rid). Records at float 0, no motion vector half.
+	RID capture_records;
+	uint64_t capture_records_address = 0;
+	uint32_t capture_records_capacity_bytes = 0;
+	uint32_t capture_records_count = 0; // Records in the copy.
+	uint32_t capture_records_layout = 0; // rt_pack_instance_data_layout of the copied records (their stride, color, custom).
+	bool capture_records_pending = false; // Copied for a capture whose bake has not been recorded yet.
+	bool capture_records_valid = false; // The copy describes the entry's baked triangles: set only by that bake.
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
