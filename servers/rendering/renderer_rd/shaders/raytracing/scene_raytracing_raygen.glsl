@@ -1059,9 +1059,18 @@ void main() {
 	// runs and comes out of sky.glsl already fogged and in render-buffer
 	// luminance, so it takes neither the IBL normalization nor the fog mix below.
 	vec3 sky_color;
-	// A plain-colour background (BG_COLOR, BG_CLEAR_COLOR) has no sky in the radiance octmap: every ray that leaves
-	// the scene sees the raster's clear colour, fogged as the raster's fog-only sky pass fogs it.
+	// A plain-colour background (BG_COLOR, BG_CLEAR_COLOR) is the raster's clear colour: a camera ray that leaves the
+	// scene sees it, fogged as the raster's fog-only sky pass fogs it. So does a bounce ray, unless the environment
+	// still takes that bounce's light from its sky: the radiance octmap then holds the sky, and the rasterizer lights
+	// with it. A diffuse bounce follows the ambient source (AMBIENT_SOURCE_SKY), a specular one the reflection source
+	// (REFLECTION_SOURCE_SKY), each on its own.
 	bool background_color = get_rt_param(RT_PARAM_BACKGROUND_COLOR_ENABLED) > 0.5;
+	if (background_color && get_total_bounces(ps.packed_bounces_flags) > 0u) {
+		const uint sky_source = rt_ray_is_diffuse(ps.packed_bounces_flags) ? SCENE_DATA_FLAGS_USE_AMBIENT_CUBEMAP : SCENE_DATA_FLAGS_USE_REFLECTION_CUBEMAP;
+		if ((scene_data_block.data.flags & sky_source) != 0u) {
+			background_color = false;
+		}
+	}
 	if (!background_color && get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
 		sky_color = texelFetch(sampler2D(sky_screen_texture, radiance_sampler), ivec2(gl_LaunchIDEXT.xy), 0).rgb;
 	} else {
