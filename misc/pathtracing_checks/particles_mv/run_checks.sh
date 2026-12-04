@@ -4,7 +4,9 @@
 # Run from the repository root. GODOT_LAUNCH (a command put before the binary) and GODOT_ARGS (engine arguments for
 # every run) adapt it to the machine. A run fails unless its log has exactly one "PT-CHECK particles_mv" line with
 # verdict=PASS and the process exited 0, and on any "ERROR:", "USER ERROR:", "SCRIPT ERROR:" or leaked-object line. A
-# traced run also fails without the path tracer's "RT pipeline [" log line.
+# traced run also fails without the path tracer's "RT pipeline [" log line. On this 4.6.3 line Mobile logs an older render
+# graph error, "Command can't have itself as a dependency." (upstream godotengine/godot#120555, not in 4.6), on the
+# public head as well: it is not counted as an engine error and is reported as OLDER-RDG=<count>.
 B=$1
 OUT=${2:-${TMPDIR:-/tmp}/particles-mv-checks}
 [ -f "$B" ] && [ -x "$B" ] || { echo "usage: $0 <godot binary> [log folder]" >&2; exit 2; }
@@ -27,8 +29,10 @@ run() { # name, engine args..., --, harness args
 	elif ! echo "$line" | grep -q 'verdict=PASS$'; then
 		rc=1
 	fi
-	local errs
-	errs=$(echo "$out" | grep -c '^ERROR:\|^USER ERROR:\|^SCRIPT ERROR:\|[Ll]eaked')
+	local errs rdg
+	rdg=$(echo "$out" | grep -c "^ERROR: Command can't have itself as a dependency\.$")
+	[ "$rdg" != 0 ] && extra="$extra OLDER-RDG=$rdg"
+	errs=$(echo "$out" | grep -v "^ERROR: Command can't have itself as a dependency\.$" | grep -c '^ERROR:\|^USER ERROR:\|^SCRIPT ERROR:\|[Ll]eaked')
 	[ "$errs" != 0 ] && { rc=1; extra="$extra ENGINE-ERRORS=$errs"; }
 	if [[ $n == *traced* ]] && ! echo "$out" | grep -q '^RT pipeline \['; then
 		rc=1
