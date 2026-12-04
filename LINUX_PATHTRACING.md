@@ -195,9 +195,20 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
 - Wayland: an exit could hang forever, the events thread polling a socket that the shutdown roundtrip had already
   drained (3 of about 73 runs of the correctness harness under a headless compositor; none in 160 after). It now checks for shutdown
   once it is a reader, before it polls.
+- Particles under motion vectors, as on the current line: Mobile redoes a particle instance's draw data when its
+  instance buffer is made again; the motion vector flag follows each allocation; a buffer doubled for motion vectors
+  keeps its records and is doubled only in the particle update, never inside a draw; a depth-sorted trail copy reads
+  each particle's own records; raster trail draws read the current motion vector half.
+  `misc/pathtracing_checks/particles_mv/run_checks.sh <godot binary>` runs its cases (what each shows is at the top of
+  `cases/<case>.gd`).
 
 ## Not solved
 
+- **Mobile logs "Command can't have itself as a dependency."** 8 times in each run of `particles_mv`, with or
+  without these commits (upstream's fix, godotengine/godot#120555, is for a newer render graph). The check's runner
+  reports the count and does not fail on it.
+- **Traced trails with more than one particle.** The path tracer draws only the first particle's ribbon
+  (`particles_mv`, `--case=viewdepth --traced`).
 - **A held capture replays `vertex()` in the current frame.** It re-runs `vertex()` with the current frame's `TIME`, camera, `MODEL_MATRIX` of an ordinary mesh, and
   material, instance and global uniforms, not those of its capture: a time- or camera-driven `vertex()` held by the
   scheduler shows this frame's varyings on the held triangles.
