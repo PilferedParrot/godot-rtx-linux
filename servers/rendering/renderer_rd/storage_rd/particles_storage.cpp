@@ -1378,9 +1378,10 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 
 		PackedByteArray data;
 		uint32_t particle_instance_buffer_size = total_amount * (xform_size + 1 + 1) * sizeof(float) * 4;
+		// The flag says whether this buffer holds two halves: a buffer made without them must not keep it from an earlier one.
+		particles->instance_motion_vectors_enabled = uses_motion_vectors;
 		if (uses_motion_vectors) {
 			particle_instance_buffer_size *= 2;
-			particles->instance_motion_vectors_enabled = true;
 		}
 
 		data.resize_initialized(particle_instance_buffer_size);
