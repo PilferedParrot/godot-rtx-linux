@@ -309,7 +309,8 @@ void vertex_shader(in vec3 vertex,
 		uint trail_size = (instances.data[instance_index].flags >> INSTANCE_FLAGS_PARTICLE_TRAIL_SHIFT) & INSTANCE_FLAGS_PARTICLE_TRAIL_MASK;
 		uint stride = 3 + 1 + 1; //particles always uses this format
 
-		uint offset = trail_size * stride * INSTANCE_INDEX;
+		// multimesh_offset: the first record of the motion vector half this call draws (in records).
+		uint offset = stride * (trail_size * INSTANCE_INDEX + multimesh_offset);
 
 #ifdef COLOR_USED
 		vec4 pcolor;
