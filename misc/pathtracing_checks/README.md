@@ -27,9 +27,9 @@ one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkanin
   driver's own `libcuda.so.1` (no CUDA toolkit), checks what Godot uploaded, writes through CUDA and has Godot read it
   back: `CUDA-EXPORT CHECK PASS`. CUDA takes device 0, so give the process one GPU (the `bwrap` line in
   `LINUX_PATHTRACING.md`).
-- `particles_mv`: `misc/pathtracing_checks/particles_mv/run_checks.sh bin/godot.linuxbsd.editor.x86_64` runs particles
-  climbing 8 px a frame while motion vectors (which double buffer particle records) come and go, on Forward+, Mobile
-  and path-traced, one case per `--case=`; what each must show is at the top of `cases/<case>.gd`. `realloc`: the
+- `particles_mv`: `misc/pathtracing_checks/particles_mv/run_checks.sh bin/godot.linuxbsd.editor.x86_64` runs 3D
+  particles climbing 8 px a frame (and one 2D case in a SubViewport) while motion vectors (which double buffer particle
+  records) come and go, on Forward+, Mobile and path-traced, one case per `--case=`; what each must show is at the top of `cases/<case>.gd`. `realloc`: the
   particle amount changes with motion vectors off, or they start late; `trail`: a ribbon's leading edge against a
   particle drawn without a trail; `viewdepth`: depth-sorted ribbons, and paused ribbons switched to view-depth order;
   `presim`: a system processed before it is attached; `canvas`: a 2D system drawn once into a SubViewport. Exits 1 if any run fails, 2 when the binary is not an

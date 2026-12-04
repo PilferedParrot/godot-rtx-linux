@@ -319,7 +319,7 @@ first written as.
   tested against the internal-size depth, stretched, which hides them behind glass. An overlay seen through glass or
   water is drawn where it is, not where refraction would show it.
 - In a particle system with trails and more than one particle, the path tracer draws only the first particle's
-  ribbon (`particles_mv`, `--case=viewdepth --traced`).
+  ribbon (`particles_mv`, `--case=viewdepth --expect=forward_plus --traced`).
 - Windows has not been built or run with these commits.
 
 ## Licence and credits
