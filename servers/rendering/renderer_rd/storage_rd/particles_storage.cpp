@@ -1352,7 +1352,7 @@ void ParticlesStorage::particles_set_view_axis(RID p_particles, const Vector3 &p
 	RD::get_singleton()->compute_list_end();
 }
 
-void ParticlesStorage::_particles_update_buffers(Particles *particles) {
+void ParticlesStorage::_particles_update_buffers(Particles *particles, bool p_may_double) {
 	uint32_t userdata_count = 0;
 
 	if (particles->process_material.is_valid()) {
@@ -1364,7 +1364,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 
 	bool uses_motion_vectors = RSG::viewport->get_num_viewports_with_motion_vectors() > 0 || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
 	bool index_draw_order = particles->draw_order == RSE::ParticlesDrawOrder::PARTICLES_DRAW_ORDER_INDEX;
-	bool enable_motion_vectors = uses_motion_vectors && index_draw_order && !particles->instance_motion_vectors_enabled;
+	bool enable_motion_vectors = p_may_double && uses_motion_vectors && index_draw_order && !particles->instance_motion_vectors_enabled;
 	bool only_instances_changed = false;
 	RID old_instance_buffer;
 

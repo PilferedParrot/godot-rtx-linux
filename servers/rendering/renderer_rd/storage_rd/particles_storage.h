@@ -277,7 +277,7 @@ private:
 	void _particles_ensure_unused_emission_buffer(Particles *particles);
 	void _particles_ensure_unused_trail_buffer(Particles *particles);
 	void _particles_free_data(Particles *particles);
-	void _particles_update_buffers(Particles *particles);
+	void _particles_update_buffers(Particles *particles, bool p_may_double = true);
 
 	struct ParticlesShader {
 		struct PushConstant {
@@ -548,7 +548,9 @@ public:
 		Particles *particles = particles_owner.get_or_null(p_particles);
 		ERR_FAIL_NULL_V(particles, RID());
 		if (particles->particles_transforms_buffer_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(particles->particles_transforms_buffer_uniform_set)) {
-			_particles_update_buffers(particles);
+			// This can run inside a draw list (canvas), where buffers cannot be copied: a single buffer is drawn at offset 0
+			// until the next particle update doubles it for motion vectors.
+			_particles_update_buffers(particles, false);
 			Vector<RD::Uniform> uniforms;
 
 			{
