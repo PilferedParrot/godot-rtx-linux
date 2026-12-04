@@ -198,7 +198,8 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
 - Particles under motion vectors, as on the current line: Mobile redoes a particle instance's draw data when its
   instance buffer is made again; the motion vector flag follows each allocation; a buffer doubled for motion vectors
   keeps its records and is doubled only in the particle update, never inside a draw; a depth-sorted trail copy reads
-  each particle's own records; raster trail draws read the current motion vector half.
+  each particle's own records; raster trail draws, and the traced vertex captures that re-run them, read the current
+  motion vector half.
   `misc/pathtracing_checks/particles_mv/run_checks.sh <godot binary>` runs its cases (what each shows is at the top of
   `cases/<case>.gd`).
 
