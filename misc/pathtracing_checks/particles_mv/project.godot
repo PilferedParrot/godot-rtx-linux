@@ -1,0 +1,10 @@
+config_version=5
+[application]
+config/name="pt-particles-mv"
+run/main_scene="res://main.tscn"
+[display]
+window/size/viewport_width=1000
+window/size/viewport_height=720
+window/stretch/mode="viewport"
+[rendering]
+pathtracing/async_shader_compilation=false
