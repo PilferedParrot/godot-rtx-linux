@@ -1346,16 +1346,15 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 	bool index_draw_order = particles->draw_order == RS::ParticlesDrawOrder::PARTICLES_DRAW_ORDER_INDEX;
 	bool enable_motion_vectors = uses_motion_vectors && index_draw_order && !particles->instance_motion_vectors_enabled;
 	bool only_instances_changed = false;
+	RID old_instance_buffer;
 
 	if (userdata_count != particles->userdata_count) {
 		// Mismatch userdata, re-create all buffers.
 		_particles_free_data(particles);
 	} else if (enable_motion_vectors) {
-		// Only motion vectors are required, release the transforms buffer and uniform set.
-		if (particles->particle_instance_buffer.is_valid()) {
-			RD::get_singleton()->free_rid(particles->particle_instance_buffer);
-			particles->particle_instance_buffer = RID();
-		}
+		// Only motion vectors are required: keep the records to copy into the doubled buffer, release the uniform set.
+		old_instance_buffer = particles->particle_instance_buffer;
+		particles->particle_instance_buffer = RID();
 
 		particles->particles_transforms_buffer_uniform_set = RID();
 		only_instances_changed = true;
@@ -1392,6 +1391,12 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 			instance_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		}
 		particles->particle_instance_buffer = RD::get_singleton()->storage_buffer_create(particle_instance_buffer_size, data, 0, instance_flags);
+		if (old_instance_buffer.is_valid()) {
+			// As MeshStorage does when it doubles a MultiMesh buffer: both halves start with the old records.
+			uint32_t half_size = particle_instance_buffer_size / 2;
+			RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, 0, half_size);
+			RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, half_size, half_size);
+		}
 
 		{
 			Vector<RD::Uniform> uniforms;
@@ -1422,6 +1427,10 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
 			// Notify the renderer the instances uniform must be retrieved again, as it's the only element that has been changed because motion vectors were enabled.
 			particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_PARTICLES_INSTANCES);
 		}
+	}
+
+	if (old_instance_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(old_instance_buffer);
 	}
 }
 void ParticlesStorage::update_particles() {
