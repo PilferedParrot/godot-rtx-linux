@@ -252,9 +252,10 @@ Environment variables, for measuring and diagnosis:
 
 ## 7. Checks
 
-`misc/pathtracing_checks/` holds small projects that exercise all of the above on a real GPU, each against the
-rasterizer: `correctness` (one case per feature, `--case=<name>`; what each must show is at the top of its `main.gd`),
-`shader_features`, `uniform_array`, `dlss_scene` and `cuda_export`. Its `README.md` says how to run them.
+`misc/pathtracing_checks/` holds small projects that exercise all of the above on a real GPU, each with its own
+pass condition: `correctness` (one case per feature, `--case=<name>`; what each must show is at the top of its
+`main.gd`), `shader_features`, `uniform_array`, `dlss_scene`, `cuda_export` and `particles_mv`. Its `README.md` says
+how to run them.
 
 ## 8. What is in it, and who solved it
 
@@ -317,6 +318,8 @@ first written as.
 - Raster overlay surfaces are not seen by traced rays, cast no traced shadows and, without ray reconstruction, are
   tested against the internal-size depth, stretched, which hides them behind glass. An overlay seen through glass or
   water is drawn where it is, not where refraction would show it.
+- In a particle system with trails and more than one particle, the path tracer draws only the first particle's
+  ribbon (`particles_mv`, `--case=viewdepth --traced`).
 - Windows has not been built or run with these commits.
 
 ## Licence and credits
