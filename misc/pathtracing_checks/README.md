@@ -34,3 +34,4 @@ one line. Run from the repository root (`--gpu-index` picks the GPU in `vulkanin
   particle drawn without a trail; `viewdepth`: depth-sorted ribbons, and paused ribbons switched to view-depth order;
   `presim`: a system processed before it is attached; `canvas`: a 2D system drawn once into a SubViewport. Exits 1 if any run fails, 2 when the binary is not an
   executable file or the log folder cannot be made or written.
+- `foliage_bench`: self-contained MIT correctness check and foliage any-hit benchmark (`--mode=correctness|custom_heavy|standard|all`, `--static-wind` or `--wind`, `--warmup=<n> --frames=<n> --out=<json> --dump-png=<png> --compare-png=<ref>`). Compare `GODOT_RT_ALPHA_ONLY_ANYHIT=0` vs default `1`; see its `README.md`.

@@ -256,7 +256,7 @@ Environment variables, for measuring and diagnosis:
 | `GODOT_RT_DEBUG_OPAQUE` | Traces camera (1), shadow (2) or bounce (4) rays as opaque, to measure what alpha testing costs. |
 | `GODOT_RT_DEBUG_HULL`, `GODOT_RT_SHADOW_NO_OPAQUE` | Shadow hulls without back-face culling (1) or skipped (2); every shadow ray without the opaque flag. |
 | `GODOT_RT_NO_COMPRESSED_MERGE=1` | MultiMeshes with compressed vertices traced per instance, as before they could be merged. |
-| `GODOT_RT_HG_THREADS`, `GODOT_RT_HG_BATCH_MS`, `GODOT_RT_GENERAL_LIBRARY=0` | Hit-group compile threads, the least time between published batches, and the raygen and miss library rebuilt each time as before. |
+| `GODOT_RT_HG_THREADS`, `GODOT_RT_HG_BATCH_MS`, `GODOT_RT_GENERAL_LIBRARY=0`, `GODOT_RT_ALPHA_ONLY_ANYHIT=0` | Hit-group compile threads, the least time between published batches, the raygen and miss library rebuilt each time as before, and full any-hit forced on alpha-cutout custom shaders (comparison only). |
 | `GODOT_RT_MOTION=status`, `GODOT_RT_MOTION_LOG=1` | Motion vectors from the transform status alone as before, and a line where the two ways disagree. |
 | `GODOT_RD_UPLOAD_CHUNK_MB`, `GODOT_RD_UPLOAD_LOG=1` | Texture uploads made on worker threads go up in pieces of this many MiB, one a frame (16; 0 is one piece), and a line for each large upload. |
 
@@ -270,6 +270,12 @@ how to run them.
 In `correctness`, `--case=lights_select` checks for steady sunlight at one sample per pixel and two bounces.
 It checks both colours where two shadowless spots overlap, then adds a finite green spot and a negative white
 spot and checks for brightening and darkening on their respective patches. Passes on an RTX 3060 Ti.
+
+`foliage_bench` tests both correctness (`--mode=correctness`: normal, vertex alpha, shifted `UV2`, camera peel,
+tinted shadow, standard cutout, and faded instance) and throughput (`--mode=custom_heavy` with `--static-wind` or
+`--wind`, and `--mode=standard`). With `GODOT_RT_ALPHA_ONLY_ANYHIT=1` (default) vs `0`, `--mode=correctness` and
+`--mode=custom_heavy --static-wind` match bit-for-bit on an RTX 3060 Ti while cutting `custom_heavy` GPU median time
+from 36.653 ms to 27.678 ms (`--wind`: 36.417 ms to 27.339 ms; `standard`: 7.797 ms to 7.705 ms).
 
 ## 8. What is in it, and who solved it
 
@@ -297,6 +303,7 @@ first written as.
 | Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
 | Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
 | Per-group light selection on all bounces and at subsurface exits | ours | Port of b1ecc7baaf and c8a0766fd4 from 4.6.3 |
+| Alpha-cutout-only any-hit specialization (`RT_ANY_HIT_ALPHA_CLIP_ONLY` / `RT_ANY_HIT_SKIP_TBN`) and `foliage_bench` | ours | Sibling `alpha_clip_only_slot` for opaque scissored triangles, skipping unused albedo and TBN work |
 | Embree built without AVX, so `-march=x86-64-v3` links; the DLSS libraries must not be stripped (section 2) | Kees Tucker | 2c94bfa620; his `godot-nvidia-rtx` 89fb212dc7 |
 | Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 99bc7d8f9b |
 | The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |

@@ -872,7 +872,11 @@ bool RenderForwardClusteredPT::_setup_rt() {
 			rt_defines += "\n#define RT_DEBUG_HULL " + itos(debug_hull) + "u\n";
 			WARN_PRINT("GODOT_RT_DEBUG_HULL=" + itos(debug_hull) + ": shadow hull pass changed (measurement only).");
 		}
-		raytracing->shader->init(rt_defines);
+		const bool alpha_only_any_hit = OS::get_singleton()->get_environment("GODOT_RT_ALPHA_ONLY_ANYHIT") != "0";
+		if (!alpha_only_any_hit) {
+			WARN_PRINT("GODOT_RT_ALPHA_ONLY_ANYHIT=0: custom cutouts use the full any-hit shader (comparison only).");
+		}
+		raytracing->shader->init(rt_defines, alpha_only_any_hit);
 	}
 
 	if (!fog_shadows) {

@@ -1546,6 +1546,10 @@ void main() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
 	MaterialData mat = rt_entry_material(geometry_idx);
+#ifdef RT_ANY_HIT_ALPHA_CLIP_ONLY
+	// Only scissored, non-dielectric triangles with opaque blend classification use this slot.
+	const bool transparent = false;
+#else
 	// A shadow ray goes straight through a dielectric and swaps the medium
 	// absorbing it, adding to the optical depth its payload carries in fp32
 	// (shadow_media_store). In any-hit, gl_RayTmaxEXT is this hit, not the
@@ -1571,11 +1575,16 @@ void main() {
 	if (!transparent && !alpha_scissor) {
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
+#endif
 
 	float hit_alpha = 1.0;
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	vec3 hit_tint = vec3(1.0);
+#endif
 	float scissor_threshold = -1.0;
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	bool ah_front_face = false;
+#endif
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	// Compute hit data inline (cannot include closest_hit_common_inc here).
@@ -1588,13 +1597,15 @@ void main() {
 	vec3 rt_hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
 	vec2 rt_uv;
 	vec2 rt_uv2;
+#ifndef RT_ANY_HIT_SKIP_TBN
 	vec3 rt_normal;
 	vec3 rt_tangent;
 	vec3 rt_bitangent;
+#endif
 	bool rt_front_face;
 	vec4 rt_color;
 
-#ifdef ENABLE_INTERSECTION_SHADERS
+#if defined(ENABLE_INTERSECTION_SHADERS) && !defined(RT_ANY_HIT_ALPHA_CLIP_ONLY)
 	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
 		rt_uv = hit_attribs.bary_or_uv;
 		rt_uv2 = rt_uv;
@@ -1616,12 +1627,16 @@ void main() {
 		vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 		rt_uv = fetch_uv(geom, i0, i1, i2, bary);
 		rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
+#ifndef RT_ANY_HIT_SKIP_TBN
 		TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
 		rt_normal = normalize(normal_matrix * ah_tbn.normal);
 		rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
 		rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
+#endif
 		rt_front_face = rt_triangle_front_facing(geom);
+#ifndef RT_ANY_HIT_SKIP_TBN
 		rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
+#endif
 		rt_color = fetch_color(geom, i0, i1, i2, bary);
 		if (!is_shadow_ray(payload.packed_bounces_flags) &&
 				(RT_FLAGS & RT_FLAG_RAY_CONES_ENABLED) != 0u &&
@@ -1649,6 +1664,12 @@ void main() {
 					vec3 cam_pos = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
 					cone_w *= (distance(gl_WorldRayOriginEXT, cam_pos) + gl_HitTEXT);
 				}
+#ifdef RT_ANY_HIT_SKIP_TBN
+				// Even without material TBN inputs, ray-cone LOD needs the same interpolated normal.
+				// Fetch it only here so shadow rays and hits without a footprint skip the frame.
+				vec3 rt_normal = normalize(normal_matrix * fetch_tbn(geom, i0, i1, i2, bary).normal);
+				rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
+#endif
 				float cos_denom = max(abs(dot(rt_normal, gl_WorldRayDirectionEXT)), 1e-3);
 				if (geom.uv_byte_offset != OFFSET_NONE) {
 					vec2 cone_uv0 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i0);
@@ -1675,7 +1696,9 @@ void main() {
 			}
 		}
 	}
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	ah_front_face = rt_front_face;
+#endif
 
 #define RT_HIT_DIFFERENTIALS
 	int rt_first_pass = 2;
@@ -1708,7 +1731,9 @@ void main() {
 	}
 
 	hit_alpha = alpha;
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
+#endif
 	scissor_threshold = alpha_scissor_threshold;
 #else
 	// HG0: StandardMaterial3D alpha evaluation.
@@ -1733,10 +1758,12 @@ void main() {
 #endif
 	hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold >= 0.0 ? scissor_threshold : 0.5);
 
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 	if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 		hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
 	}
+#endif
 
 	if ((mat.flags & RT_MAT_FLAG_INSTANCE_FADE) != 0u) {
 		// rt_entry_alpha() zeroes scissored texels; the fade alone never reaches 0 (fully faded entries are culled).
@@ -1750,6 +1777,7 @@ void main() {
 	} else if (!transparent && hit_alpha < 0.5) {
 		ignoreIntersectionEXT;
 	}
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	// Dielectric shadow optical depth runs after fragment discard / alpha scissor rejection.
 	if (is_dielectric && is_shadow_ray(payload.packed_bounces_flags)) {
 		vec3 optical_depth = shadow_media_optical_depth(payload) +
@@ -1783,6 +1811,7 @@ void main() {
 			ignoreIntersectionEXT;
 		}
 	}
+#endif
 }
 
 #[intersection]

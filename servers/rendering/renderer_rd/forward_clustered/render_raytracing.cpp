@@ -4415,15 +4415,6 @@ static float _rt_dominant_layer_alpha() {
 	return (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_dominant_layer_alpha");
 }
 
-static bool _rt_uses_alpha_scissor(const SceneShaderForwardClustered::ShaderData *p_shader,
-		const RTMaterialData *p_material, const SceneShaderRaytracing *p_rt_shader) {
-	if (p_material->rt_sbt_offset > 0) {
-		const SceneShaderRaytracing::CustomShaderEntry *entry = p_rt_shader->get_custom_shader_entry(p_material->rt_sbt_offset);
-		return !entry || entry->uses_alpha_clip;
-	}
-	return p_shader && (p_shader->uses_alpha_clip || p_shader->uses_alpha_antialiasing);
-}
-
 struct RTSurfaceRecordOrder {
 	_FORCE_INLINE_ bool operator()(const RTSurfaceRecord &p_a, const RTSurfaceRecord &p_b) const {
 		return p_a.surface.surface_index < p_b.surface.surface_index;
@@ -5513,9 +5504,11 @@ bool RTTlasBuilder::_hit_group_ready(const RTMaterialData *p_mat_data) const {
 
 void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
 		RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const {
-	const bool alpha_scissor = _rt_uses_alpha_scissor(p_shader, p_mat_data, rt_shader);
+	const uint32_t slot = p_mat_data->rt_sbt_offset;
+	const SceneShaderRaytracing::CustomShaderEntry *entry = slot ? rt_shader->get_custom_shader_entry(slot) : nullptr;
+	const bool alpha_scissor = slot ? (!entry || entry->uses_alpha_clip) : (p_shader && (p_shader->uses_alpha_clip || p_shader->uses_alpha_antialiasing));
 	r_key.cull_mode = _rt_cull_mode(p_shader);
-	r_key.sbt_offset = p_mat_data->rt_sbt_offset;
+	r_key.sbt_offset = slot;
 	r_key.tlas_mask = p_tlas_mask;
 	// A dielectric stays out of the opaque geometry so its any-hit runs: shadow rays pass through it, absorbed.
 	r_key.opaque = !alpha_scissor && (p_mat_data->data.flags & RT_MAT_FLAG_DIELECTRIC) == 0;
@@ -5525,6 +5518,14 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	}
 	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE && _shader_blend_class(p_shader) == ShaderData::RT_BLEND_OPAQUE) {
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
+	}
+	// Match rt_entry_material(): instance transparency and material fades or dielectric absorption need full any-hit.
+	// Keep the live full shader while the sibling is pending or if it failed to compile.
+	constexpr uint32_t full_any_hit_flags = RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE |
+			RT_MAT_FLAG_PROXIMITY_FADE | RT_MAT_FLAG_DISTANCE_FADE | RT_MAT_FLAG_DIELECTRIC;
+	if (entry && entry->alpha_clip_only_slot && !((p_mat_data->data.flags | r_material_flags) & full_any_hit_flags) &&
+			rt_shader->is_hg_ready_in_bundle(entry->alpha_clip_only_slot, ctx.rt_flags)) {
+		r_key.sbt_offset = entry->alpha_clip_only_slot;
 	}
 }
 
