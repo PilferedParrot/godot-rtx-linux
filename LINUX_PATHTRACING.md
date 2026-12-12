@@ -213,6 +213,16 @@ Project settings (each documented in the editor's help):
 
 On lights: `light_violet_energy` (violet light that excites `FLUORESCENCE`).
 
+On every bounce, including at subsurface exits, next event estimation (NEE) samples directional and positional
+lights separately. Each hit or exit can trace up to two shadow rays when both groups contain shadowed lights.
+Selection visits every light in groups of up to 16 and samples larger groups with replacement. The tracer sums
+the whole positional group directly if it has at most two lights and all have `shadow_opacity <= 0.001`.
+
+Selection checks layer masks and range. It skips lights with zero RGB and zero `violet_emission`, preserving
+`light_negative` and violet-only fluorescence. After a diffuse bounce it also skips lights with
+`indirect_energy <= 0`. Surface tests widen spot cones by the emitting sphere's angular radius. Volumetric
+in-scattering uses `cull_spot_cone = false` at the segment midpoint because the cone may cross the segment elsewhere.
+
 In a custom spatial shader (declare the uniform; the tracer reads it):
 
 | Uniform or keyword | What it does |
@@ -257,6 +267,10 @@ pass condition: `correctness` (one case per feature, `--case=<name>`; what each 
 `main.gd`), `shader_features`, `uniform_array`, `dlss_scene`, `cuda_export` and `particles_mv`. Its `README.md` says
 how to run them.
 
+In `correctness`, `--case=lights_select` checks for steady sunlight at one sample per pixel and two bounces.
+It checks both colours where two shadowless spots overlap, then adds a finite green spot and a negative white
+spot and checks for brightening and darkening on their respective patches. Passes on an RTX 3060 Ti.
+
 ## 8. What is in it, and who solved it
 
 Every commit taken from someone else keeps its author. Where ours finishes or adapts someone's work, the commit says
@@ -282,6 +296,7 @@ first written as.
 | Caustics volume, reflection under water; the sun in the volume | Kees Tucker; ours after him | c5a7347894; e6e2a0d67b |
 | Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
 | Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
+| Per-group light selection on all bounces and at subsurface exits | ours | Port of b1ecc7baaf and c8a0766fd4 from 4.6.3 |
 | Embree built without AVX, so `-march=x86-64-v3` links; the DLSS libraries must not be stripped (section 2) | Kees Tucker | 2c94bfa620; his `godot-nvidia-rtx` 89fb212dc7 |
 | Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 99bc7d8f9b |
 | The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |
