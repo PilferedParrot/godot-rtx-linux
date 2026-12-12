@@ -36,7 +36,9 @@ GPU timestamps can lag and unavailable samples are excluded. Zero GPU samples
 means GPU timing was unavailable. Readback and file I/O follow measurement.
 
 The SHA-256 covers the final RGBA8 pixels. Optional `--compare-png` compares
-decoded RGBA8 bytes exactly and fails the run on any difference. Check
-`unready_frames` when diagnosing mismatches because the path tracer seeds
-noise by frame index. Keep opaque-ray debug overrides off for correctness.
-A failed probe, timeout, comparison or file operation returns exit code 1.
+decoded RGBA8 bytes exactly and fails the run on any difference. Use
+`--static-wind` with `--compare-png` because `--wind` advances wave phase by
+frame `delta`. Check `unready_frames` when diagnosing mismatches because the
+path tracer seeds noise by frame index. Keep opaque-ray debug overrides off
+for correctness. A failed probe, timeout, comparison or file operation returns
+exit code 1.

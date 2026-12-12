@@ -264,7 +264,7 @@ Environment variables, for measuring and diagnosis:
 
 `misc/pathtracing_checks/` holds small projects that exercise all of the above on a real GPU, each with its own
 pass condition: `correctness` (one case per feature, `--case=<name>`; what each must show is at the top of its
-`main.gd`), `shader_features`, `uniform_array`, `dlss_scene`, `cuda_export` and `particles_mv`. Its `README.md` says
+`main.gd`), `shader_features`, `uniform_array`, `dlss_scene`, `cuda_export`, `particles_mv` and `foliage_bench`. Its `README.md` says
 how to run them.
 
 In `correctness`, `--case=lights_select` checks for steady sunlight at one sample per pixel and two bounces.
@@ -275,7 +275,9 @@ spot and checks for brightening and darkening on their respective patches. Passe
 tinted shadow, standard cutout, and faded instance) and throughput (`--mode=custom_heavy` with `--static-wind` or
 `--wind`, and `--mode=standard`). With `GODOT_RT_ALPHA_ONLY_ANYHIT=1` (default) vs `0`, `--mode=correctness` and
 `--mode=custom_heavy --static-wind` match bit-for-bit on an RTX 3060 Ti while cutting `custom_heavy` GPU median time
-from 36.653 ms to 27.678 ms (`--wind`: 36.417 ms to 27.339 ms; `standard`: 7.797 ms to 7.705 ms).
+from 36.653 ms to 27.678 ms (`--wind`: 36.417 ms to 27.339 ms; `async_shader_compilation=true`: 27.140 ms). The
+unaffected `StandardMaterial3D` (HG0) control `--mode=standard` stays at `7.797 ms` vs `7.705 ms`. Note that each
+specializable cutout shader also compiles its sibling variant (roughly doubling cutout hit-group compile work).
 
 ## 8. What is in it, and who solved it
 
@@ -303,7 +305,7 @@ first written as.
 | Clear coat, subsurface scattering, the underwater camera; StandardMaterial3D's coat | Kees Tucker; ours after him | 2d9761df03; 9aae470c85 |
 | Fluorescence and violet light | Kees Tucker | 4c2daaa0a9 |
 | Per-group light selection on all bounces and at subsurface exits | ours | Port of b1ecc7baaf and c8a0766fd4 from 4.6.3 |
-| Alpha-cutout-only any-hit specialization (`RT_ANY_HIT_ALPHA_CLIP_ONLY` / `RT_ANY_HIT_SKIP_TBN`) and `foliage_bench` | ours | Sibling `alpha_clip_only_slot` for opaque scissored triangles, skipping unused albedo and TBN work |
+| Alpha-cutout-only any-hit specialization (`RT_ANY_HIT_ALPHA_CLIP_ONLY` / `RT_ANY_HIT_SKIP_TBN`) and `foliage_bench` | ours | Port of b498ab876e from 4.6.3 |
 | Embree built without AVX, so `-march=x86-64-v3` links; the DLSS libraries must not be stripped (section 2) | Kees Tucker | 2c94bfa620; his `godot-nvidia-rtx` 89fb212dc7 |
 | Raster overlay layers, its 4x MSAA under ray reconstruction, thin slabs, apparent depth through media | Kees Tucker | c8fb122067, 99bc7d8f9b |
 | The overlay's instances in the raster list the base leaves empty | ours | a9bd2a99d8 |
