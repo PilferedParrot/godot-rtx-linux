@@ -4,6 +4,7 @@ extends Node3D
 #   --case=skynocube   sky background with ambient and reflection sources disabled: the sky keeps its gradient.
 #   --case=bgcolor     Environment.BG_COLOR (blue) background: blue, not black.
 #   --case=castshadow  two boxes over the floor, the left with cast_shadow off: only the right one shadows the floor.
+#   --case=lights_select  one sample, two bounces. Compare the sun alone to the sun plus overlapping red and blue spots.
 #   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
 #   --case=vertex      a plane whose vertex() bends it into a wave (captured geometry) and keeps the height it read
 #                      in a varying: all green, as raster; red crests and blue troughs mean vertex() ran on the bent copy.
@@ -55,6 +56,8 @@ var want := 60
 var shot := ""
 var which := "emissive"
 var probes: Array[Vector2] = []
+var sun_only: Image
+var two_spots: Image
 # Asserted cases: the objects checked, each in the screen columns its bounds cover, and the colour classes that fail it.
 var checked: Array[GeometryInstance3D] = []
 var spots: Array[Vector3] = [] # world points that must be green: a crest of each mesh and MultiMesh instance
@@ -115,6 +118,32 @@ func _ready():
 		flat.albedo_color = Color(0.6, 0.6, 0.6)
 		ground.material_override = flat
 	match which:
+		"lights_select":
+			var rd := RenderingServer.get_rendering_device()
+			# Look up the fork-only feature by name so stock Godot can still run --raster.
+			if traced and (rd == null or not env.get("pathtracing_enabled") or
+					not rd.has_feature(ClassDB.class_get_integer_constant("RenderingDevice", "SUPPORTS_RAYTRACING_PIPELINE"))):
+				set_process(false)
+				print("LIGHTS_SELECT CHECK FAIL missing ray tracing pipeline support")
+				get_tree().quit(1)
+				return
+			want = maxi(want, 8) # Capture sun-only, two-spot sum_all, and four-spot select/cull/negative phases.
+			env.set("pathtracing_samples_per_pixel", 1)
+			env.set("pathtracing_max_bounces", 2)
+			env.background_mode = Environment.BG_COLOR
+			env.background_color = Color.BLACK
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			sun.rotation_degrees = Vector3(-90, 0, 0)
+			sun.light_energy = 1.0
+			cam.position = Vector3(0, 6, 0)
+			cam.rotation_degrees = Vector3(-90, 0, 0)
+			cam.fov = 60.0
+			var matte := StandardMaterial3D.new()
+			matte.albedo_color = Color(0.5, 0.5, 0.5)
+			matte.roughness = 1.0
+			matte.metallic_specular = 0.0
+			ground.material_override = matte
 		"emissive":
 			env.sky.sky_material.energy_multiplier = 0.05
 			sun.light_energy = 0.05
@@ -696,8 +725,96 @@ static func _record_color(origin: Vector3) -> Color:
 static func _hold_moved(t: Transform3D) -> Transform3D:
 	return Transform3D(t.basis, t.origin + Vector3(0.0, -0.5, 4.0)) # onto open floor in front of instance 0
 
+func _check_lights_select(img: Image) -> bool:
+	# Both patches are in range. The first is outside all cones; overlap is inside both Phase 1 spots.
+	var outside := Vector2i(cam.unproject_position(Vector3(0, 0, -2.5)))
+	var overlap := Vector2i(cam.unproject_position(Vector3.ZERO))
+	var cull_green := Vector2i(cam.unproject_position(Vector3(-2.0, 0.0, 2.0)))
+	var neg_patch := Vector2i(cam.unproject_position(Vector3(2.0, 0.0, 2.0)))
+	var radius := maxi(1, int(img.get_height() * 0.025))
+	var n := 0
+	var dropouts_p1 := 0
+	var dropouts_p2 := 0
+	var error_sq_p1 := 0.0
+	var error_sq_p2 := 0.0
+	var min_sun := 1.0
+	var min_red := 1.0
+	var min_blue := 1.0
+	var cull_min_green := 1.0
+	var neg_max_delta := 1.0
+	for y in range(-radius, radius + 1):
+		for x in range(-radius, radius + 1):
+			var off := Vector2i(x, y)
+			var p := outside + off
+			var ref := sun_only.get_pixelv(p).get_luminance()
+			var val1 := two_spots.get_pixelv(p).get_luminance()
+			var val2 := img.get_pixelv(p).get_luminance()
+			min_sun = minf(min_sun, ref)
+			if val1 < ref * 0.5:
+				dropouts_p1 += 1
+			if val2 < ref * 0.5:
+				dropouts_p2 += 1
+			error_sq_p1 += (val1 - ref) * (val1 - ref)
+			error_sq_p2 += (val2 - ref) * (val2 - ref)
+			n += 1
+			# A random choice of either spot can match the mean but loses one channel per pixel.
+			p = overlap + off
+			var gain := two_spots.get_pixelv(p) - sun_only.get_pixelv(p)
+			min_red = minf(min_red, gain.r)
+			min_blue = minf(min_blue, gain.b)
+			p = cull_green + off
+			var green_gain := img.get_pixelv(p) - sun_only.get_pixelv(p)
+			cull_min_green = minf(cull_min_green, green_gain.g)
+			p = neg_patch + off
+			var neg_delta := img.get_pixelv(p).get_luminance() - sun_only.get_pixelv(p).get_luminance()
+			neg_max_delta = maxf(neg_max_delta, neg_delta) if n > 1 else neg_delta
+	var rmse_p1 := sqrt(error_sq_p1 / n)
+	var rmse_p2 := sqrt(error_sq_p2 / n)
+	var ok := (min_sun > 0.1 and dropouts_p1 == 0 and dropouts_p2 == 0 and rmse_p1 < 0.01 and rmse_p2 < 0.01
+			and min_red > 0.05 and min_blue > 0.05 and cull_min_green > 0.05 and neg_max_delta < -0.1)
+	print("PT-CHECK lights_select sun_min=%.4f (>0.1) dropouts=%d+%d/%d (=0) rmse=%.5f/%.5f (<0.01)" % [
+			min_sun, dropouts_p1, dropouts_p2, n, rmse_p1, rmse_p2],
+			" overlap_min_gain R=%.4f B=%.4f (>0.05) cull_min_G=%.4f (>0.05) neg_max_delta=%.4f (<-0.1)" % [
+			min_red, min_blue, cull_min_green, neg_max_delta])
+	print("LIGHTS_SELECT CHECK ", "PASS" if ok else "FAIL")
+	return ok
+
 func _process(_d):
 	frames += 1
+	if which == "lights_select" and frames == want - 4:
+		sun_only = get_viewport().get_texture().get_image()
+		for x in [-0.555, 0.555]:
+			var spot := SpotLight3D.new()
+			spot.position = Vector3(x, 2, 0)
+			spot.rotation_degrees = Vector3(-90, 0, 0)
+			spot.light_color = Color.RED if x < 0.0 else Color.BLUE
+			spot.light_energy = 4.0
+			spot.spot_range = 10.0
+			spot.spot_angle = 35.0
+			spot.shadow_enabled = false
+			add_child(spot)
+	if which == "lights_select" and frames == want - 2:
+		two_spots = get_viewport().get_texture().get_image()
+		var green_spot := SpotLight3D.new()
+		green_spot.position = Vector3(-2.0, 2.0, 2.0)
+		green_spot.rotation_degrees = Vector3(-90, 0, 0)
+		green_spot.light_color = Color.GREEN
+		green_spot.light_energy = 4.0
+		green_spot.spot_range = 10.0
+		green_spot.spot_angle = 25.0
+		green_spot.light_size = 0.25
+		green_spot.shadow_enabled = false
+		add_child(green_spot)
+		var neg_spot := SpotLight3D.new()
+		neg_spot.position = Vector3(2.0, 2.0, 2.0)
+		neg_spot.rotation_degrees = Vector3(-90, 0, 0)
+		neg_spot.light_color = Color.WHITE
+		neg_spot.light_energy = 3.0
+		neg_spot.spot_range = 10.0
+		neg_spot.spot_angle = 25.0
+		neg_spot.light_negative = true
+		neg_spot.shadow_enabled = false
+		add_child(neg_spot)
 	if which == "vertex_mm_hold":
 		if frames == 20:
 			ProjectSettings.set_setting("rendering/pathtracing/dynamic_blas_max_operations", 0)
@@ -748,6 +865,9 @@ func _process(_d):
 		var img := get_viewport().get_texture().get_image()
 		if shot != "":
 			img.save_png(shot)
+		if which == "lights_select":
+			get_tree().quit(0 if _check_lights_select(img) else 1)
+			return
 		var out := "PT-CHECK " + which
 		for pr in probes:
 			var c := img.get_pixel(int(pr.x * img.get_width()), int(pr.y * img.get_height()))

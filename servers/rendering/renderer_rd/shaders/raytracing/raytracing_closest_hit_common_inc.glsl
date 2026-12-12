@@ -639,14 +639,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	rt_transmit_origin = offset_ray_origin(h.hit_pos, -h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+	lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
+			rng_state, p_is_indirect, light_count, layers, shadow_mask);
 	if (RT_GET_MAX_BOUNCES() == 0u) {
-		// Direct only: one ray per light group, plus the rasterizer's ambient.
-		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 		lit += ambient_approx(N, V, m, material);
-	} else {
-		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 	}
 	return lit;
 }

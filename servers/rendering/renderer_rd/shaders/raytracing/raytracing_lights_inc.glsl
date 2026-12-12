@@ -107,6 +107,13 @@ vec3 lights_rotate(vec4 p_q, vec3 p_v) {
 // Unified Cone Sampling (for sphere, directional, spot lights)
 // ============================================================================
 
+const float RT_LIGHT_MAX_CONE_COS = 0.999999;
+
+float lights_sphere_cone_cos(float radius, float inv_dist) {
+	float sin_a = clamp(radius * inv_dist, 0.0, 1.0);
+	return min(sqrt(max(0.0, 1.0 - sin_a * sin_a)), RT_LIGHT_MAX_CONE_COS);
+}
+
 struct LightSample {
 	vec3 cone_axis; // Direction to sample around (normalized).
 	float cos_theta_max; // Cone half-angle cosine (1.0 = point, 0.0 = hemisphere).
@@ -149,11 +156,9 @@ LightSample lights_prepare_sample(vec3 hit_pos, RTLightData light) {
 	s.distance_sq = mix(dist_sq, 0.0, is_directional);
 
 	// Cone angle from subtended solid angle.
-	float sin_theta_sphere = clamp(light.radius * inv_dist, 0.0, 1.0);
-	float cos_theta_sphere = sqrt(max(0.0, 1.0 - sin_theta_sphere * sin_theta_sphere));
-	float cos_theta_dir = cos(light.radius);
+	float cos_theta_sphere = lights_sphere_cone_cos(light.radius, inv_dist);
+	float cos_theta_dir = min(cos(light.radius), RT_LIGHT_MAX_CONE_COS);
 	s.cos_theta_max = mix(cos_theta_sphere, cos_theta_dir, is_directional);
-	s.cos_theta_max = min(s.cos_theta_max, 0.999999);
 
 	s.emission = light.emission;
 
@@ -360,49 +365,80 @@ uint lights_directional_count(uint light_count) {
 	return count;
 }
 
-// Mini-batch reservoir selection over rt_light_buffer[first, first + count): draws k
-// candidates and keeps one valid light uniformly. Returns false if none is valid.
-bool lights_select(vec3 hit_pos, uint first, uint count, uint instance_layers, inout uint rng_state,
-		out uint r_idx, out float r_select_pdf) {
-	r_idx = first;
-	r_select_pdf = 1.0;
-	if (count == 0u) {
+// Reject only lights that cannot contribute, before either selection or direct summation.
+bool lights_can_contribute(RTLightData light, vec3 hit_pos, uint instance_layers, bool is_indirect_bounce) {
+	if ((light.light_masks & instance_layers & 0xFFFFFu) == 0u ||
+			all(equal(light.emission, vec3(0.0))) || (is_indirect_bounce && light.indirect_energy <= 0.0)) {
 		return false;
 	}
-
-	const uint k = min(uint(RT_LIGHT_RESERVOIR_SIZE), count);
-	uint valid_found = 0u;
-
-	for (uint i = 0u; i < k; i++) {
-		uint idx = first + min(uint(rand(rng_state) * float(count)), count - 1u);
-		RTLightData test_light = lights_get(idx);
-
-		// light_cull_mask: the light only affects intersecting layers.
-		bool is_valid = (test_light.light_masks & instance_layers & 0xFFFFFu) != 0u;
-
-		// Range check for positional lights.
-		bool is_positional = (test_light.type == RT_LIGHT_TYPE_OMNI || test_light.type == RT_LIGHT_TYPE_SPOT);
-		if (is_valid && is_positional) {
-			vec3 to_l = test_light.position - hit_pos;
-			float d2 = dot(to_l, to_l);
-			is_valid = (test_light.max_range_squared == 0.0 || d2 <= test_light.max_range_squared);
-		}
-
-		if (is_valid) {
-			valid_found++;
-			if (rand(rng_state) < 1.0 / float(valid_found)) {
-				r_idx = idx;
-			}
-		}
+	if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+		return true;
 	}
 
+	vec3 to_light = light.position - hit_pos;
+	float d2 = dot(to_light, to_light);
+	if (light.max_range_squared != 0.0 && d2 > light.max_range_squared) {
+		return false;
+	}
+	if (light.type != RT_LIGHT_TYPE_SPOT) {
+		return true;
+	}
+
+	float dist = sqrt(d2);
+	vec3 spot_dir = lights_rotate(light.orientation, vec3(0.0, 0.0, -1.0));
+	vec3 L = to_light / max(dist, 0.0001);
+	if (light.radius <= 0.01) {
+		return 1.0 + dot(L, spot_dir) < light.one_minus_cos_spot;
+	}
+	if (dist <= light.radius) {
+		return true;
+	}
+
+	// A sampled direction can reach the spot even when the center misses it.
+	// Widen by the sphere's angular radius, including lights_prepare_sample's minimum cone.
+	float cos_a = lights_sphere_cone_cos(light.radius, inversesqrt(d2 + 1e-10));
+	float sin_a = sqrt(1.0 - cos_a * cos_a);
+	float cos_spot = 1.0 - light.one_minus_cos_spot;
+	if (cos_spot <= -cos_a) {
+		return true; // Combined half-angle >= pi.
+	}
+	float sin_spot = sqrt(max(0.0, light.one_minus_cos_spot * (2.0 - light.one_minus_cos_spot)));
+	return dot(-L, spot_dir) >= cos_spot * cos_a - sin_spot * sin_a - 1e-5;
+}
+
+// Visit small groups once. For larger groups, draw a uniform batch with replacement.
+// In both cases keep one valid candidate uniformly by reservoir sampling.
+bool lights_select(vec3 hit_pos, uint first, uint count, uint instance_layers, bool is_indirect_bounce,
+		inout uint rng_state, out uint r_idx, out float r_select_pdf) {
+	r_idx = first;
+	r_select_pdf = 1.0;
+	uint k = min(uint(RT_LIGHT_RESERVOIR_SIZE), count);
+	bool exhaustive = k == count;
+	uint valid_found = 0u;
+	for (uint i = 0u; i < k; i++) {
+		uint idx = first + i;
+		if (!exhaustive) {
+			idx = first + min(uint(rand(rng_state) * float(count)), count - 1u);
+		}
+		if (!lights_can_contribute(lights_get(idx), hit_pos, instance_layers, is_indirect_bounce)) {
+			continue;
+		}
+		valid_found++;
+		if (valid_found == 1u || rand(rng_state) < 1.0 / float(valid_found)) {
+			r_idx = idx;
+		}
+	}
 	if (valid_found == 0u) {
 		return false;
 	}
 
-	// Estimate valid count from sample ratio, PDF = 1/validCount.
-	float valid_count_estimate = float(count) * (float(valid_found) / float(k));
-	r_select_pdf = 1.0 / max(valid_count_estimate, 1.0);
+	if (exhaustive) {
+		r_select_pdf = 1.0 / float(valid_found);
+	} else {
+		// Even one valid draw represents count / k lights in the batch estimator.
+		float valid_count_estimate = float(count) * (float(valid_found) / float(k));
+		r_select_pdf = 1.0 / max(valid_count_estimate, 1.0);
+	}
 	return true;
 }
 
@@ -526,37 +562,7 @@ vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V
 	return brdf_value * light.emission * shadow_transmittance * indirect_mul;
 }
 
-// NEE with one shadow ray to a single light selected among all lights.
-vec3 lights_evaluate_direct_lighting(
-		vec3 hit_pos,
-		vec3 N,
-		vec3 V,
-		MaterialProperties material,
-		inout uint rng_state,
-		bool is_indirect_bounce,
-		uint light_count,
-		uint instance_layers,
-		uint p_receiver_shadow_mask) {
-	uint idx;
-	float select_pdf;
-	if (!lights_select(hit_pos, 0u, light_count, instance_layers, rng_state, idx, select_pdf)) {
-		return vec3(0.0);
-	}
-
-	RTLightData light = lights_get(idx);
-	vec3 contribution;
-	if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
-		contribution = lights_evaluate_directional(light, hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
-	} else {
-		contribution = lights_evaluate_positional(light, hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
-	}
-	return contribution / max(select_pdf, 1e-10);
-}
-
-// NEE with up to two shadow rays: one to a directional light and one to a
-// positional light, each selected within its own group.
+// At most one shadow ray per group. Sum a small shadowless positional group exactly.
 vec3 lights_evaluate_direct_lighting_per_group(
 		vec3 hit_pos,
 		vec3 N,
@@ -572,12 +578,26 @@ vec3 lights_evaluate_direct_lighting_per_group(
 
 	uint idx;
 	float select_pdf;
-	if (lights_select(hit_pos, 0u, directional_count, instance_layers, rng_state, idx, select_pdf)) {
+	if (lights_select(hit_pos, 0u, directional_count, instance_layers, is_indirect_bounce, rng_state, idx, select_pdf)) {
 		vec3 contribution = lights_evaluate_directional(lights_get(idx), hit_pos, N, V, material,
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
 		result += contribution / max(select_pdf, 1e-10);
 	}
-	if (lights_select(hit_pos, directional_count, light_count - directional_count, instance_layers, rng_state, idx, select_pdf)) {
+
+	uint positional_count = light_count - directional_count;
+	bool sum_all = positional_count <= 2u;
+	for (uint i = directional_count; sum_all && i < light_count; i++) {
+		sum_all = unpackHalf2x16(rt_light_buffer[i].attenuation_shadow).y <= 0.001;
+	}
+	if (sum_all) {
+		for (uint i = directional_count; i < light_count; i++) {
+			RTLightData light = lights_get(i);
+			if (lights_can_contribute(light, hit_pos, instance_layers, is_indirect_bounce)) {
+				result += lights_evaluate_positional(light, hit_pos, N, V, material,
+						rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+			}
+		}
+	} else if (lights_select(hit_pos, directional_count, positional_count, instance_layers, is_indirect_bounce, rng_state, idx, select_pdf)) {
 		vec3 contribution = lights_evaluate_positional(lights_get(idx), hit_pos, N, V, material,
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
 		result += contribution / max(select_pdf, 1e-10);
