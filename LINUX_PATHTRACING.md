@@ -202,6 +202,16 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
   motion vector half.
   `misc/pathtracing_checks/particles_mv/run_checks.sh <godot binary>` runs its cases (what each shows is at the top of
   `cases/<case>.gd`).
+- Raytracing direct lighting (`raytracing_lights_inc.glsl`, `raytracing_closest_hit_common_inc.glsl`): path tracing
+  now calls `lights_evaluate_direct_lighting_per_group` on every bounce (keeping directional and positional selection
+  separate, so shaded hits can trace up to two shadow rays when both groups contain shadowed lights); groups up to
+  `RT_LIGHT_RESERVOIR_SIZE` (16) lights are visited exhaustively rather than sampled with replacement; candidate
+  filtering rejects zero emission (preserving `Light3D.light_negative`), `indirect_energy <= 0` lights after a diffuse
+  bounce (`diffuse_bounces > 0u`), and spot cones outside a conservative sphere-widened half-angle; and when the entire
+  positional group has at most two lights and all have `shadow_opacity <= 0.001`, they are summed directly instead of
+  sampling one at random. `misc/pathtracing_checks/correctness --case=lights_select` asserts zero directional-light
+  dropouts, simultaneous `R` and `B` gain under two-spot summation, zero dropouts under four-spot out-of-cone culling
+  with a finite-radius (`light_size = 0.25`) spot, and darkening from `light_negative` (passes on RTX 3060 Ti).
 
 ## Not solved
 
