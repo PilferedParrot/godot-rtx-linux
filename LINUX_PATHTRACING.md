@@ -212,6 +212,22 @@ Commits 0014 to 0039 are listed by `git log`, each subject with its number; the 
   sampling one at random. `misc/pathtracing_checks/correctness --case=lights_select` asserts zero directional-light
   dropouts, simultaneous `R` and `B` gain under two-spot summation, zero dropouts under four-spot out-of-cone culling
   with a finite-radius (`light_size = 0.25`) spot, and darkening from `light_negative` (passes on RTX 3060 Ti).
+- Raytracing any-hit specialization for opaque alpha-cutout custom shaders (`scene_shader_raytracing.*`,
+  `render_raytracing.cpp`, `render_forward_clustered_pt.cpp`, `scene_raytracing_raygen.glsl`,
+  `raytracing_custom_fragment_inc.glsl`): triangle materials compiled with `BLEND_MODE_MIX` that clip by
+  `ALPHA_SCISSOR_THRESHOLD`, `ALPHA_HASH_SCALE`, or `discard` without an `ALPHA` write (and use no alpha
+  antialiasing, `alpha_to_coverage*`, `depth_prepass_alpha`, depth-draw or depth-test overrides,
+  `rt_force_transparent`, or procedural intersection) register a sibling `alpha_clip_only_slot` compiled with
+  `RT_ANY_HIT_ALPHA_CLIP_ONLY` and (when `NORMAL`, `TANGENT`, and `BINORMAL` are unused) `RT_ANY_HIT_SKIP_TBN`. Its
+  any-hit skips the albedo tint, unused TBN fetch/transforms, and transparent-only peel and tinted-shadow paths. A
+  TLAS entry uses it only once ready in the bundle and when its final flags lack `RT_MAT_FLAG_TRANSPARENT`, so faded
+  instances and transparent surfaces keep the full any-hit. `GODOT_RT_ALPHA_ONLY_ANYHIT=0` restores the full any-hit
+  path for comparison. The self-contained MIT check `misc/pathtracing_checks/foliage_bench` passes all seven
+  `--mode=correctness` assertions with `matches_reference=true` and identical `image_sha256` across `--compare-png` on
+  both `correctness` (`701e1c82f97b3d62`) and `custom_heavy --static-wind` (`11.692 ms -> 9.168 ms` GPU median on RTX
+  3060 Ti at 1280x720, 1 spp, 2 bounces; `--wind`: `11.885 ms -> 9.181 ms`; also verified with
+  `async_shader_compilation=true`: all seven `correctness` assertions pass and `custom_heavy` reaches `9.285 ms` GPU
+  median), and `correctness --case=lights_select` and `--case=vertex_mm` pass.
 
 ## Not solved
 

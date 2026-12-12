@@ -451,12 +451,14 @@ public:
 		Vector<uint32_t> uniform_offsets;
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
 		Vector<TextureUniformInfo> texture_uniforms; // Sampler2D packed as bindless indices after UBO
-		bool uses_alpha_clip = false; // Writes ALPHA_SCISSOR_THRESHOLD; needs per-HG any-hit
+		bool uses_alpha_clip = false; // Scissor, hash or discard needs per-HG any-hit.
+		bool uses_tbn = false; // Vertex or fragment code (including helpers) references the geometric frame.
 		bool needs_full_any_hit = false; // Blend-transparent or alpha: per-HG any-hit for peel/scissor evaluation
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_world_vertex_coords = false; // world_vertex_coords without skip_vertex_transform: vertex() takes VERTEX in world space.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
+		uint32_t alpha_clip_only_slot = 0; // Optional triangle variant for opaque TLAS entries only.
 		uint32_t alpha_texture_buffer_offset = UINT32_MAX; // Byte offset of hint_alpha texture index in CustomMaterialUniforms UBO; UINT32_MAX if absent
 	};
 
@@ -486,6 +488,7 @@ public:
 	struct HitGroupSlot {
 		SourceHash128 source_hash;
 		HGState state = HGState::Empty;
+		uint32_t full_slot = 0; // Alpha-only siblings share their full slot's source and uniform layout.
 		CustomShaderEntry entry;
 	};
 
@@ -545,7 +548,7 @@ public:
 private:
 	// Source-hash slot management.
 	uint32_t _register_slot(uint32_t p_shader_id, RID p_material, bool p_is_procedural);
-	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
+	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry, bool &r_can_specialize);
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
 
@@ -584,6 +587,7 @@ private:
 	bool _ensure_variant_compile_context(uint32_t p_rt_flags);
 
 	bool async_compilation_enabled = true;
+	bool alpha_only_any_hit = true;
 	Mutex spirv_compile_mutex; // Serializes the base variant's glslang calls only; hit groups compile in parallel (0036).
 	// Surfaces left out for want of each slot's hit group, counted as the frames plan them (0036): the lane
 	// compiles the most-wanted first. Approximate (relaxed counters), indexed by slot, capped at the SBT size.
@@ -627,7 +631,7 @@ public:
 
 	~SceneShaderRaytracing();
 
-	void init(const String p_defines);
+	void init(const String p_defines, bool p_alpha_only_any_hit);
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
 	bool is_multiview_shader_group_enabled() const;

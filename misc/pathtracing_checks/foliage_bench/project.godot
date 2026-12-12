@@ -1,0 +1,19 @@
+; SPDX-License-Identifier: MIT
+config_version=5
+
+[application]
+config/name="pt-foliage-bench"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="viewport"
+window/vsync/vsync_mode=0
+
+[rendering]
+renderer/rendering_method="forward_plus"
+pathtracing/async_shader_compilation=false
+pathtracing/use_simple_shadows=false
+pathtracing/max_transparency_layers=4
+pathtracing/multimesh_merge_settle_frames=0

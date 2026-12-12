@@ -558,7 +558,8 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	// New slot: preprocess here; heavy compile is on worker.
 	CustomShaderEntry entry;
 	entry.is_procedural = p_is_procedural;
-	if (!_preprocess_shader(p_material, p_is_procedural, entry)) {
+	bool can_specialize = false;
+	if (!_preprocess_shader(p_material, p_is_procedural, entry, can_specialize)) {
 		// Failed slot still occupies an index so hash lookups stay stable.
 		HitGroupSlot failed_slot;
 		failed_slot.source_hash = hash;
@@ -587,6 +588,16 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	slot.entry = entry;
 	uint32_t slot_index = (uint32_t)hit_group_slots.size();
 	hit_group_slots.push_back(slot);
+	// The source hash always resolves to the full shader. Even a single material can
+	// appear in both opaque and faded instances in the same TLAS.
+	if (alpha_only_any_hit && can_specialize) {
+		HitGroupSlot clip;
+		clip.source_hash = hash;
+		clip.state = HGState::Ready;
+		clip.full_slot = slot_index;
+		hit_group_slots[slot_index].entry.alpha_clip_only_slot = hit_group_slots.size();
+		hit_group_slots.push_back(clip);
+	}
 	source_hash_to_slot.insert(hash, slot_index);
 	ready_version++;
 
@@ -599,7 +610,7 @@ uint32_t SceneShaderRaytracing::_register_slot(uint32_t /*p_shader_id*/, RID p_m
 	return slot_index;
 }
 
-bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry) {
+bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry, bool &r_can_specialize) {
 	String code = RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material);
 	if (code.is_empty()) {
 		return false;
@@ -614,9 +625,26 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	}
 
 	bool detected_alpha_clip = false;
+	bool detected_discard = false;
 	actions.usage_flag_pointers["ALPHA_SCISSOR_THRESHOLD"] = &detected_alpha_clip;
 	actions.usage_flag_pointers["ALPHA_HASH_SCALE"] = &detected_alpha_clip;
-	actions.usage_flag_pointers["DISCARD"] = &detected_alpha_clip;
+	actions.usage_flag_pointers["DISCARD"] = &detected_discard;
+	actions.usage_flag_pointers["NORMAL"] = &r_entry.uses_tbn;
+	actions.usage_flag_pointers["TANGENT"] = &r_entry.uses_tbn;
+	actions.usage_flag_pointers["BINORMAL"] = &r_entry.uses_tbn;
+
+	bool exclude_alpha_only = false;
+	actions.usage_flag_pointers["ALPHA_ANTIALIASING_EDGE"] = &exclude_alpha_only;
+	actions.usage_flag_pointers["ALPHA_TEXTURE_COORDINATE"] = &exclude_alpha_only;
+	actions.render_mode_flags["alpha_to_coverage"] = &exclude_alpha_only;
+	actions.render_mode_flags["alpha_to_coverage_and_one"] = &exclude_alpha_only;
+	actions.render_mode_flags["depth_draw_never"] = &exclude_alpha_only;
+	actions.render_mode_flags["depth_draw_always"] = &exclude_alpha_only;
+	actions.render_mode_flags["depth_test_disabled"] = &exclude_alpha_only;
+	actions.render_mode_flags["depth_test_inverted"] = &exclude_alpha_only;
+	actions.render_mode_flags["depth_prepass_alpha"] = &exclude_alpha_only;
+	actions.render_mode_flags["rt_force_transparent"] = &exclude_alpha_only;
+
 	actions.discard_flag = "rt_discarded";
 	actions.discard_replacement = "alpha = 0.0;";
 	// Only discard/unwind on the center hit (pass 2); derivative neighbour passes 0 and 1
@@ -660,7 +688,11 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	}
 
 	r_entry.is_procedural = p_is_procedural;
-	r_entry.uses_alpha_clip = detected_alpha_clip;
+	r_entry.uses_alpha_clip = detected_alpha_clip || detected_discard;
+	// DISCARD alone does not make an ALPHA writer opaque. Surface classification
+	// is authoritative and checked again when choosing the SBT offset.
+	const bool clip_only = detected_alpha_clip || (detected_discard && !detected_alpha);
+	r_can_specialize = clip_only && !p_is_procedural && !exclude_alpha_only && blend_modei == RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
@@ -699,7 +731,7 @@ const SceneShaderRaytracing::CustomShaderEntry *SceneShaderRaytracing::get_custo
 	if (slot.state == HGState::Failed) {
 		return nullptr;
 	}
-	return &slot.entry;
+	return slot.full_slot ? &hit_group_slots[slot.full_slot].entry : &slot.entry;
 }
 
 bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const {
@@ -1293,10 +1325,11 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		const HitGroupSlot &slot = hit_group_slots[i];
 		PipelineBuildTask::SlotInput &si = task->slots[i];
 
-		si.uses_alpha_clip = slot.entry.uses_alpha_clip;
-		si.is_procedural = slot.entry.is_procedural;
-		si.has_custom_any_hit = slot.entry.uses_alpha_clip ||
-				(slot.entry.needs_full_any_hit && !slot.entry.is_procedural && !slot.entry.fragment_code.is_empty());
+		const CustomShaderEntry &entry = slot.full_slot ? hit_group_slots[slot.full_slot].entry : slot.entry;
+		si.uses_alpha_clip = entry.uses_alpha_clip;
+		si.is_procedural = entry.is_procedural;
+		si.has_custom_any_hit = entry.uses_alpha_clip ||
+				(entry.needs_full_any_hit && !entry.is_procedural && !entry.fragment_code.is_empty());
 
 		if (slot.state != HGState::Ready) {
 			si.needs_compile = false;
@@ -1315,7 +1348,6 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			continue;
 		}
 
-		const CustomShaderEntry &entry = slot.entry;
 		si.needs_compile = true;
 
 		String tex_defines;
@@ -1394,10 +1426,17 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		// transparents need it for exact peel/accumulation evaluation.
 		if (si.has_custom_any_hit) {
 			String s = ctx.ah_template;
+			String ah_defines = tex_defines;
+			if (slot.full_slot != 0) {
+				ah_defines += "#define RT_ANY_HIT_ALPHA_CLIP_ONLY\n";
+				if (!entry.uses_tbn) {
+					ah_defines += "#define RT_ANY_HIT_SKIP_TBN\n";
+				}
+			}
 			s = s.replace("/* RT_CUSTOM_FRAGMENT_GLOBALS */", entry.fragment_globals);
 			s = s.replace("/* RT_CUSTOM_FRAGMENT_FUNCTION */", fragment_function);
 			s = s.replace("/* RT_CUSTOM_UNIFORM_MEMBERS */", uniform_members);
-			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
+			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", ah_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			si.ah_src = s;
@@ -1933,7 +1972,8 @@ void SceneShaderRaytracing::_join_lane_for_shutdown() {
 	}
 }
 
-void SceneShaderRaytracing::init(const String p_defines) {
+void SceneShaderRaytracing::init(const String p_defines, bool p_alpha_only_any_hit) {
+	alpha_only_any_hit = p_alpha_only_any_hit;
 	async_compilation_enabled = (bool)GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
 
 	// Raygen: one mode per bitmask of RAYGEN_SHADER_OPTIONS.

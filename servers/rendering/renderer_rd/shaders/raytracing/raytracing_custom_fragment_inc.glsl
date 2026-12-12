@@ -6,12 +6,13 @@
 //   vec3  rt_hit_pos        -- world-space hit position
 //   vec2  rt_uv             -- interpolated UV
 //   vec2  rt_uv2            -- interpolated UV2
+//   The following three vectors are omitted for RT_ANY_HIT_SKIP_TBN.
 //   vec3  rt_normal         -- world-space geometry normal (flipped like raster DO_SIDE_CHECK)
 //   vec3  rt_tangent        -- world-space tangent
 //   vec3  rt_bitangent      -- world-space bitangent
 //   bool  rt_front_face     -- FRONT_FACING equivalent
 //
-// Optional (closest hit, primary rays; see rt_dFdx in raytracing_custom_globals_inc.glsl): with
+// Optional (closest-hit and any-hit, primary rays; see rt_dFdx in raytracing_custom_globals_inc.glsl): with
 // RT_HIT_DIFFERENTIALS defined, int rt_first_pass (0 to take derivatives, 2 not to) and the neighbour offsets
 // vec3 rt_dpdx, rt_dpdy (world), vec2 rt_duvdx, rt_duvdy, rt_duv2dx, rt_duv2dy, and the barycentric steps
 // vec2 rt_dattribsdx, rt_dattribsdy (the hit attributes' steps to the neighbour points).
@@ -78,9 +79,11 @@ global_time = scene_data_block.data.time;
 mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
 
 vertex = (rt_world_to_object * vec4(rt_pass_hit_pos, 1.0)).xyz;
+#ifndef RT_ANY_HIT_SKIP_TBN
 normal = mat3(rt_world_to_object) * rt_normal;
 tangent = mat3(rt_world_to_object) * rt_tangent;
 binormal = mat3(rt_world_to_object) * rt_bitangent;
+#endif
 uv_interp = rt_pass_uv;
 uv2_interp = rt_pass_uv2;
 color_interp = rt_color * fetch_instance_color(rt_geom, uint(gl_PrimitiveID));
@@ -111,9 +114,11 @@ if (rt_geom.instance_data_primitive_divisor != 0u && rt_geom.instance_data_addre
 			read_model_matrix = read_model_matrix * rt_mm_xform;
 			model_normal_matrix = mat3(read_model_matrix);
 			vertex = (rt_mm_inv * vec4(vertex, 1.0)).xyz;
+#ifndef RT_ANY_HIT_SKIP_TBN
 			normal = transpose(mat3(rt_mm_xform)) * normal;
 			tangent = mat3(rt_mm_inv) * tangent;
 			binormal = mat3(rt_mm_inv) * binormal;
+#endif
 		}
 	}
 }
@@ -128,9 +133,11 @@ rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 // NORMAL, TANGENT and BINORMAL going in stay the captured ones.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
 vec3 rt_captured_vertex = vertex;
+#ifndef RT_ANY_HIT_SKIP_TBN
 vec3 rt_captured_normal = normal;
 vec3 rt_captured_tangent = tangent;
 vec3 rt_captured_binormal = binormal;
+#endif
 // A merged MultiMesh's rest corners are in an instance's space: only once that space is restored above.
 if (rt_has_rest && (rt_geom.instance_data_primitive_divisor == 0u || rt_mm_space)) {
 	vec2 rt_rest_attribs = attribs + (rt_pass == 0 ? rt_dattribsdx : (rt_pass == 1 ? rt_dattribsdy : vec2(0.0)));
@@ -147,9 +154,11 @@ if (rt_has_rest && (rt_geom.instance_data_primitive_divisor == 0u || rt_mm_space
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;
+#ifndef RT_ANY_HIT_SKIP_TBN
 	normal = rt_captured_normal;
 	tangent = rt_captured_tangent;
 	binormal = rt_captured_binormal;
+#endif
 	rt_modelview_matrix = rt_default_modelview_matrix;
 	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
@@ -157,9 +166,11 @@ if (rt_captured) {
 // Post-vertex transform: object-space -> view-space (mirrors rasterizer post-vertex,
 // honoring MODELVIEW_MATRIX overrides from the vertex code).
 vertex = (rt_modelview_matrix * vec4(vertex, 1.0)).xyz;
+#ifndef RT_ANY_HIT_SKIP_TBN
 normal = normalize(rt_modelview_normal_matrix * normal);
 tangent = normalize(rt_modelview_normal_matrix * tangent);
 binormal = normalize(rt_modelview_normal_matrix * binormal);
+#endif
 
 #ifdef RT_USES_SCENE_DEPTH
 rt_scene_depth = payload_peel_scene_depth(payload);

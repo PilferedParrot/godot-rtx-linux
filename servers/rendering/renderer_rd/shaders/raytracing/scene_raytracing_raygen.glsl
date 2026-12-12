@@ -933,34 +933,44 @@ void main() {
 	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geometry_idx];
 	MaterialData mat = rt_entry_material(geometry_idx);
+#ifdef RT_ANY_HIT_ALPHA_CLIP_ONLY
+	const bool transparent = false;
+#else
 	bool transparent = (mat.flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
+#endif
 	bool alpha_scissor = (mat.flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
 	if (!transparent && !alpha_scissor) {
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
 
 	float hit_alpha = 1.0;
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	vec3 hit_tint = vec3(1.0);
+#endif
 	float scissor_threshold = -1.0;
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	// Compute hit data inline (cannot include closest_hit_common_inc here).
 	uint rt_geometry_idx = geometry_idx;
+#ifndef RT_ANY_HIT_SKIP_TBN
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(
 			normalize(model_rotation[0]),
 			normalize(model_rotation[1]),
 			normalize(model_rotation[2]));
+#endif
 	vec3 rt_hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
 	vec2 rt_uv;
 	vec2 rt_uv2;
+#ifndef RT_ANY_HIT_SKIP_TBN
 	vec3 rt_normal;
 	vec3 rt_tangent;
 	vec3 rt_bitangent;
+#endif
 	bool rt_front_face;
 	vec4 rt_color;
 
-#ifdef ENABLE_INTERSECTION_SHADERS
+#if defined(ENABLE_INTERSECTION_SHADERS) && !defined(RT_ANY_HIT_ALPHA_CLIP_ONLY)
 	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
 		rt_uv = hit_attribs.bary_or_uv;
 		rt_uv2 = rt_uv;
@@ -982,12 +992,16 @@ void main() {
 		vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 		rt_uv = fetch_uv(geom, i0, i1, i2, bary);
 		rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
+#ifndef RT_ANY_HIT_SKIP_TBN
 		TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
 		rt_normal = normalize(normal_matrix * ah_tbn.normal);
 		rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
 		rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
+#endif
 		rt_front_face = rt_triangle_front_facing(geom);
+#ifndef RT_ANY_HIT_SKIP_TBN
 		rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
+#endif
 		rt_color = fetch_color(geom, i0, i1, i2, bary);
 	}
 
@@ -1026,7 +1040,9 @@ void main() {
 	}
 
 	hit_alpha = alpha;
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
+#endif
 	scissor_threshold = alpha_scissor_threshold;
 #else
 	// HG0: StandardMaterial3D alpha evaluation.
@@ -1050,10 +1066,12 @@ void main() {
 #endif
 	hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold >= 0.0 ? scissor_threshold : 0.5);
 
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 	if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 		hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
 	}
+#endif
 
 	if ((mat.flags & RT_MAT_FLAG_INSTANCE_FADE) != 0u) {
 		// rt_entry_alpha() zeroes scissored texels; the fade alone never reaches 0 (fully faded entries are culled).
@@ -1067,6 +1085,7 @@ void main() {
 	} else if (!transparent && hit_alpha < 0.5) {
 		ignoreIntersectionEXT;
 	}
+#ifndef RT_ANY_HIT_ALPHA_CLIP_ONLY
 	// Alpha-0 texels of Mix/OIT/Add/Sub layers contribute nothing; skip them so
 	// they don't spend a peel layer or take the first-layer depth/guide slot
 	// from what's behind (glyph hull in front of its outline). Premult and Mul
@@ -1090,6 +1109,7 @@ void main() {
 			ignoreIntersectionEXT;
 		}
 	}
+#endif
 }
 
 #[intersection]
