@@ -994,19 +994,15 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	rt_transmit_origin = offset_ray_origin(h.hit_pos, -h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+	lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
+			rng_state, p_is_indirect, light_count, layers, shadow_mask);
 	if (RT_GET_MAX_BOUNCES() == 0u) {
-		// Direct only: one ray per light group, plus the rasterizer's ambient.
-		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 		lit += ambient_approx(N, V, m, material);
-	} else {
-		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 	}
 	if (p_subsurface_exit.is_found && material.subsurface > 0.0) {
 		float under_coat = 1.0 - clearcoatReflectance(material, clamp(dot(N, V), 0.0, 1.0));
 		vec3 exit_pos_offset = offset_ray_origin(p_subsurface_exit.position, p_subsurface_exit.normal);
-		lit += material.subsurface * under_coat * lights_evaluate_direct_lighting(exit_pos_offset, p_subsurface_exit.normal, p_subsurface_exit.normal,
+		lit += material.subsurface * under_coat * lights_evaluate_direct_lighting_per_group(exit_pos_offset, p_subsurface_exit.normal, p_subsurface_exit.normal,
 				subsurface_exit_material(material, p_subsurface_exit), rng_state, p_is_indirect, light_count, layers, shadow_mask);
 	}
 	return lit;

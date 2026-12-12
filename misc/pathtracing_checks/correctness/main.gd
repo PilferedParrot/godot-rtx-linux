@@ -5,6 +5,9 @@ extends Node3D
 #   --case=bgcolor     Environment.BG_COLOR (blue) background: blue, not black.
 #   --case=castshadow  three boxes over the floor, cast_shadow off, shadows only, on: the left box and no shadow under
 #                      it, no middle box and its shadow, the right box and its shadow.
+#   --case=lights_select  one sample, two bounces. The sun must stay steady through both phases. First, overlapping
+#                      red and blue spots must add both colours. Then a finite green spot must brighten its patch
+#                      and a negative spot must darken its own. Prints PASS/FAIL and exits with code 1 on failure.
 #   --case=triplanar   a box and a sphere with a checker in StandardMaterial3D triplanar mapping, scaled 2x.
 #   --case=glass      a glass ball (custom shader, uniform int rt_medium = 1, medium 1 of IOR 1.5, cull_disabled) before a checker
 #                      wall: traced, the wall shows through it upside down and magnified; raster draws a black ball (a dielectric has no diffuse colour: ALBEDO 0).
@@ -97,6 +100,8 @@ var stripes: Array[Vector3] = []   # fluorderiv: the spheres' centres, the one t
 var stripes_cam: Camera3D = null
 var helperdiscard_quads: Array[Vector3] = []
 var helperdiscard_cam: Camera3D = null
+var sun_only: Image
+var two_spots: Image
 var exit_code := 0
 
 func _ready():
@@ -110,7 +115,8 @@ func _ready():
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()
 	env.sky.sky_material = ProceduralSkyMaterial.new()
-	env.set("pathtracing_enabled", not args.has("--raster"))
+	var rt_enabled := not args.has("--raster")
+	env.set("pathtracing_enabled", rt_enabled)
 	env.set("pathtracing_denoiser", 1 if args.has("--rr") else 0)
 	if args.has("--mv"):
 		# --mv: every pixel coloured by its motion vector (hue the way, brightness how far; black still, white NaN)
@@ -158,9 +164,36 @@ func _ready():
 	for m in [[1, 1.5, Vector3.ZERO], [2, 1.5, Vector3(0.2, 1.5, 3.0)], [3, 1.5, Vector3(2.0, 0.6, 0.3)]]:
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_index_of_refraction" % m[0], RenderingServer.GLOBAL_VAR_TYPE_FLOAT, m[1])
 		RenderingServer.global_shader_parameter_add("rt_medium_%d_absorption_per_m" % m[0], RenderingServer.GLOBAL_VAR_TYPE_VEC3, m[2])
+	var default_floor: MeshInstance3D
 	if which != "skynocube" and which != "bgcolor" and which != "grazing" and which != "tailgate" and which != "furnace" and which != "helperdiscard":
-		_floor()
+		default_floor = _floor()
 	match which:
+		"lights_select":
+			var rd := RenderingServer.get_rendering_device()
+			# Look up the feature by name so --raster also works in builds without the constant.
+			if rt_enabled and (rd == null or not env.get("pathtracing_enabled") or
+					not rd.has_feature(ClassDB.class_get_integer_constant("RenderingDevice", "SUPPORTS_RAYTRACING_PIPELINE"))):
+				set_process(false)
+				print("LIGHTS_SELECT CHECK FAIL missing ray tracing pipeline support")
+				get_tree().quit(1)
+				return
+			want = maxi(want, 8) # Leave four frames for the sun alone and two for each phase.
+			env.set("pathtracing_samples_per_pixel", 1)
+			env.set("pathtracing_max_bounces", 2)
+			env.background_mode = Environment.BG_COLOR
+			env.background_color = Color.BLACK
+			env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+			sun.rotation_degrees = Vector3(-90, 0, 0)
+			sun.light_energy = 1.0
+			cam.position = Vector3(0, 6, 0)
+			cam.rotation_degrees = Vector3(-90, 0, 0)
+			cam.fov = 60.0
+			var matte := StandardMaterial3D.new()
+			matte.albedo_color = Color(0.5, 0.5, 0.5)
+			matte.roughness = 1.0
+			matte.metallic_specular = 0.0
+			default_floor.material_override = matte
 		"normalbuf":
 			# The normal-roughness buffer the raster's depth pre-pass writes, which screen-space shaders
 			# (hint_normal_roughness_texture) and compositor effects read: shown by the normal-buffer debug view.
@@ -863,12 +896,13 @@ func _ready():
 			add_child(q9_green)
 			helperdiscard_cam = cam
 
-func _floor():
+func _floor() -> MeshInstance3D:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(40, 40)
 	var ground := MeshInstance3D.new()
 	ground.mesh = plane
 	add_child(ground)
+	return ground
 
 func _box(p: Vector3, m: Material) -> MeshInstance3D:
 	var b := MeshInstance3D.new()
@@ -878,8 +912,31 @@ func _box(p: Vector3, m: Material) -> MeshInstance3D:
 	add_child(b)
 	return b
 
+func _lights_select_spot(pos: Vector3, color: Color, energy: float, angle: float) -> SpotLight3D:
+	var spot := SpotLight3D.new()
+	spot.position = pos
+	spot.rotation_degrees = Vector3(-90, 0, 0)
+	spot.light_color = color
+	spot.light_energy = energy
+	spot.spot_range = 10.0
+	spot.spot_angle = angle
+	spot.shadow_enabled = false
+	add_child(spot)
+	return spot
+
 func _process(_d):
 	frames += 1
+	if which == "lights_select":
+		if frames == want - 4:
+			sun_only = get_viewport().get_texture().get_image()
+			for x in [-0.555, 0.555]:
+				_lights_select_spot(Vector3(x, 2.0, 0.0), Color.RED if x < 0.0 else Color.BLUE, 4.0, 35.0)
+		elif frames == want - 2:
+			two_spots = get_viewport().get_texture().get_image()
+			var green_spot := _lights_select_spot(Vector3(-2.0, 2.0, 2.0), Color.GREEN, 4.0, 25.0)
+			green_spot.light_size = 0.25
+			var neg_spot := _lights_select_spot(Vector3(2.0, 2.0, 2.0), Color.WHITE, 3.0, 25.0)
+			neg_spot.light_negative = true
 	if moving_cam != null:
 		moving_cam.position.x = sin(frames * 0.05) * 1.0
 		moving_cam.look_at(Vector3(0, 0.8, 0))
@@ -894,9 +951,14 @@ func _process(_d):
 			_stripes_check(get_viewport().get_texture().get_image())
 		if helperdiscard_cam != null:
 			_helperdiscard_check(get_viewport().get_texture().get_image())
-		if shot != "":
+		if shot != "" or which == "lights_select":
 			var img := get_viewport().get_texture().get_image()
-			img.save_png(shot)
+			if shot != "":
+				img.save_png(shot)
+			if which == "lights_select":
+				_lights_select_check(img)
+				get_tree().quit(exit_code)
+				return
 			var out := "PT-CHECK " + which
 			for pr in probes:
 				var c := img.get_pixel(int(pr.x * img.get_width()), int(pr.y * img.get_height()))
@@ -947,6 +1009,67 @@ func _process(_d):
 				out += _furnace_report(img)
 			print(out)
 		get_tree().quit(exit_code)
+
+func _lights_select_check(img: Image):
+	var cam := get_viewport().get_camera_3d()
+	var scale := Vector2(img.get_size()) / get_viewport().get_visible_rect().size
+	# All four spots are in range. Only their cones separate the patches.
+	var outside := Vector2i(cam.unproject_position(Vector3(0, 0, -2.5)) * scale)
+	var overlap := Vector2i(cam.unproject_position(Vector3.ZERO) * scale)
+	var cull_green := Vector2i(cam.unproject_position(Vector3(-2.0, 0.0, 2.0)) * scale)
+	var neg_patch := Vector2i(cam.unproject_position(Vector3(2.0, 0.0, 2.0)) * scale)
+	var radius := maxi(1, int(img.get_height() * 0.025))
+	var n := 0
+	var dropouts_p1 := 0
+	var dropouts_p2 := 0
+	var error_sq_p1 := 0.0
+	var error_sq_p2 := 0.0
+	var min_sun := 1.0
+	var min_red := 1.0
+	var min_blue := 1.0
+	var cull_min_green := 1.0
+	var neg_max_delta := -INF
+	for y in range(-radius, radius + 1):
+		for x in range(-radius, radius + 1):
+			var off := Vector2i(x, y)
+			var p := outside + off
+			var ref := sun_only.get_pixelv(p).get_luminance()
+			var val1 := two_spots.get_pixelv(p).get_luminance()
+			var val2 := img.get_pixelv(p).get_luminance()
+			min_sun = minf(min_sun, ref)
+			if val1 < ref * 0.5:
+				dropouts_p1 += 1
+			if val2 < ref * 0.5:
+				dropouts_p2 += 1
+			error_sq_p1 += (val1 - ref) * (val1 - ref)
+			error_sq_p2 += (val2 - ref) * (val2 - ref)
+			n += 1
+			# A random choice of either spot can match the mean but loses one channel per pixel.
+			p = overlap + off
+			var gain := two_spots.get_pixelv(p) - sun_only.get_pixelv(p)
+			min_red = minf(min_red, gain.r)
+			min_blue = minf(min_blue, gain.b)
+			p = cull_green + off
+			var green_gain := img.get_pixelv(p) - sun_only.get_pixelv(p)
+			cull_min_green = minf(cull_min_green, green_gain.g)
+			p = neg_patch + off
+			var neg_delta := img.get_pixelv(p).get_luminance() - sun_only.get_pixelv(p).get_luminance()
+			neg_max_delta = maxf(neg_max_delta, neg_delta)
+	# At 1 m off axis the centre misses the 25 degree cone, but part of the sphere is inside.
+	# A single sampled direction can miss, so report the rim gain without requiring it per pixel.
+	var rim := Vector2i(cam.unproject_position(Vector3(-3.0, 0.0, 2.0)) * scale)
+	var rim_gain := img.get_pixelv(rim).g - sun_only.get_pixelv(rim).g
+	var rmse_p1 := sqrt(error_sq_p1 / n)
+	var rmse_p2 := sqrt(error_sq_p2 / n)
+	var ok := (min_sun > 0.1 and dropouts_p1 == 0 and dropouts_p2 == 0 and rmse_p1 < 0.01 and rmse_p2 < 0.01
+			and min_red > 0.05 and min_blue > 0.05 and cull_min_green > 0.05 and neg_max_delta < -0.1)
+	print("PT-CHECK lights_select sun_min=%.4f (>0.1) dropouts=%d+%d/%d (=0) rmse=%.5f/%.5f (<0.01)" % [
+			min_sun, dropouts_p1, dropouts_p2, n, rmse_p1, rmse_p2],
+			" overlap_min_gain R=%.4f B=%.4f (>0.05) cull_min_G=%.4f (>0.05) neg_max_delta=%.4f (<-0.1) rim_G=%.4f" % [
+			min_red, min_blue, cull_min_green, neg_max_delta, rim_gain])
+	print("LIGHTS_SELECT CHECK ", "PASS" if ok else "FAIL")
+	if not ok:
+		exit_code = 1
 
 # fluorderiv: over the middle of each sphere, the mean linear green of the even and of the odd pixel columns. The
 # control (no derivative, one run) must glow on the odd columns; the sphere whose shader takes a derivative must
